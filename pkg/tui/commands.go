@@ -357,14 +357,15 @@ func (m Model) loadOrgReposCmd(autoSync bool, generation uint64, previous []*git
 			}
 
 			item := &git.RepoItem{
-				Name:       localDir,
-				GHRepoName: ghRepo.Name,
-				Path:       localPath,
-				URL:        ghRepo.URL,
-				IsArchived: ghRepo.IsArchived,
-				IsNew:      !localExists,
-				Status:     git.StatusPending,
-				Logs:       make([]string, 0),
+				Name:          localDir,
+				AmbiguousPath: ghRepo.AmbiguousPath,
+				GHRepoName:    ghRepo.Name,
+				Path:          localPath,
+				URL:           ghRepo.URL,
+				IsArchived:    ghRepo.IsArchived,
+				IsNew:         !localExists,
+				Status:        git.StatusPending,
+				Logs:          make([]string, 0),
 			}
 
 			if checkout.IsRepo {

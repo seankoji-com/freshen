@@ -204,6 +204,24 @@ type actionResultMsg struct {
 	err             error
 }
 
+var deleteLocalRepo = git.DeleteLocalRepo
+
+// A refresh can replace the row while the confirmation is open.
+func (m Model) canDelete(target *git.RepoItem) bool {
+	eligible := func(r *git.RepoItem) bool {
+		return r != nil && r.IsArchived && !r.IsNew && !r.CheckoutUnknown && !r.LocalMetadataStale && !r.AmbiguousPath
+	}
+	if !eligible(target) || m.OrgRefreshFailed || m.IsSyncing || m.BusyAction != "" {
+		return false
+	}
+	for _, item := range m.Repos {
+		if item.Path == target.Path {
+			return eligible(item) && item.GHRepoName == target.GHRepoName && item.URL == target.URL
+		}
+	}
+	return false
+}
+
 func (m *Model) executeAction(id string) tea.Cmd {
 	if id == "refresh" {
 		return m.refreshScreen()
@@ -219,6 +237,10 @@ func (m *Model) executeAction(id string) tea.Cmd {
 		return m.startSyncCmd([]*git.RepoItem{m.ActionTarget}, false, false)
 	}
 	target := m.ActionTarget
+	if id == "delete" && !m.canDelete(target) {
+		m.setToast("Cannot verify the archived selection. Refresh before deleting.", 2)
+		return nil
+	}
 	if id == "push" && target != nil && (target.CurrentBranch == "" || target.DefaultBranch == "") {
 		m.setToast("Branch or default branch is unread; press r to refresh before pushing.", 2)
 		m.PendingAction = ""
@@ -231,6 +253,7 @@ func (m *Model) executeAction(id string) tea.Cmd {
 	}
 	url := m.ActionURL
 	dir := m.TargetDir
+	owner := m.TargetOrg
 	ctx := m.ctx
 	label := id
 	for _, a := range m.menuActions() {
@@ -312,7 +335,9 @@ func (m *Model) executeAction(id string) tea.Cmd {
 			}
 			target.Logs = append(target.Logs, fmt.Sprintf("Prune removed %d worktrees, pruned %d stale registrations, and deleted %d branches; error: %v", len(pruned.RemovedWorktrees), len(pruned.PrunedWorktrees), len(pruned.DeletedBranches), result.err))
 		case "delete":
-			result.err = git.DeleteLocalRepo(actionCtx, dir, target.Path)
+			result.err = deleteLocalRepo(actionCtx, dir, target.Path, owner, git.GHRepoInfo{
+				Name: target.GHRepoName, URL: target.URL, IsArchived: target.IsArchived,
+			})
 		}
 		if (id == "switch" || id == "push" || id == "prune") && result.err != nil && errors.Is(actionCtx.Err(), context.DeadlineExceeded) {
 			result.err = fmt.Errorf("stopped after %s; steps that finished are in the repository log: %w", repoActionTimeout, result.err)
@@ -367,7 +392,7 @@ func (m *Model) receiveAction(msg actionResultMsg) {
 			m.SelectedIndex = max(0, min(m.SelectedIndex, len(m.Repos)-1))
 		}
 		m.Detail = false
-	} else if msg.id != "copy" && msg.id != "open" {
+	} else if msg.id != "copy" && msg.id != "open" && msg.id != "delete" {
 		m.applyRepoSnapshot(msg.repo)
 	}
 	m.updateViewport()

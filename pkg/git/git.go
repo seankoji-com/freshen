@@ -235,10 +235,11 @@ const (
 )
 
 type GHRepoInfo struct {
-	Name       string `json:"name"`
-	IsArchived bool   `json:"isArchived"`
-	URL        string `json:"url"`
-	SSHURL     string `json:"sshUrl"`
+	AmbiguousPath bool   `json:"-"`
+	Name          string `json:"name"`
+	IsArchived    bool   `json:"isArchived"`
+	URL           string `json:"url"`
+	SSHURL        string `json:"sshUrl"`
 }
 
 type RepoCounts struct {
@@ -352,12 +353,13 @@ type GraphQLOwnerResponse struct {
 }
 
 type RepoItem struct {
-	Name       string
-	GHRepoName string
-	Path       string
-	URL        string
-	IsArchived bool
-	IsNew      bool
+	AmbiguousPath bool
+	Name          string
+	GHRepoName    string
+	Path          string
+	URL           string
+	IsArchived    bool
+	IsNew         bool
 	// CheckoutUnknown marks a repository whose checkout a refresh could not
 	// probe and had no earlier record of: it may or may not be cloned.
 	CheckoutUnknown    bool
@@ -513,6 +515,21 @@ func FetchOrgRepos(parent context.Context, org string) ([]GHRepoInfo, error) {
 		return nil, fmt.Errorf("failed to parse gh JSON output: %w", err)
 	}
 
+	// An alias can collide with another repository's unaliased name.
+	// Record this before the TUI indexes the list by local directory.
+	seen := make(map[string]int)
+	for i, repo := range repos {
+		local, ok := GetLocalDirName(repo.Name)
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(local)
+		if prev, found := seen[key]; found {
+			repos[prev].AmbiguousPath = true
+			repos[i].AmbiguousPath = true
+		}
+		seen[key] = i
+	}
 	return repos, nil
 }
 
@@ -1045,7 +1062,7 @@ var errPathUnanswered = errors.New("the filesystem did not answer before the dea
 // block.
 var (
 	mkdirAll  = os.MkdirAll
-	removeAll = os.RemoveAll
+	removeAll = (*os.Root).RemoveAll
 )
 
 // statWithin is statBounded under its own branchReadTimeout deadline.
@@ -1154,17 +1171,18 @@ var errChangeNotStarted = errors.New("the change was not started")
 // write and return without writing when begin reports false. A context that
 // has ended, or ends before begin, stops the change before it writes
 // anything; a change that has begun and outlives ctx keeps running, so path
-// is held until it ends and the error says so.
-func changeBounded(ctx context.Context, path, what string, change func(begin func() bool) error) error {
+// is held until it ends and the error says so. beforeStart must be ctx or
+// a child of ctx with a shorter deadline for validation only.
+func changeBounded(ctx, beforeStart context.Context, path, what string, change func(begin func() bool) error) error {
 	if err := checkUnfinished(path); err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := beforeStart.Err(); err != nil {
 		return fmt.Errorf("%s of %s was not started (%w); nothing was changed", what, path, err)
 	}
 	gate := &startGate{}
 	begin := func() bool {
-		if ctx.Err() != nil {
+		if beforeStart.Err() != nil || ctx.Err() != nil {
 			gate.claim(2)
 			return false
 		}
@@ -1179,7 +1197,7 @@ func changeBounded(ctx context.Context, path, what string, change func(begin fun
 	select {
 	case <-done:
 		return err
-	case <-ctx.Done():
+	case <-beforeStart.Done():
 		select {
 		case <-done:
 			return err
@@ -1190,8 +1208,14 @@ func changeBounded(ctx context.Context, path, what string, change func(begin fun
 			// reading (validating the path), so the path stays held until
 			// it returns, but nothing was changed.
 			holdUntil(path, what+" (stopped before it started)", done)
-			return fmt.Errorf("%s of %s was stopped before it started (%w); nothing was changed", what, path, ctx.Err())
+			return fmt.Errorf("%s of %s was stopped before it started (%w); nothing was changed", what, path, beforeStart.Err())
 		}
+	}
+	// The first write won the gate. Only the caller can stop waiting now.
+	select {
+	case <-done:
+		return err
+	case <-ctx.Done():
 		holdUntil(path, what, done)
 		return fmt.Errorf("%w: %s of %s was still running when it was stopped (%w); freshen will not touch the path until it ends", ErrUnfinishedChange, what, path, ctx.Err())
 	}
@@ -1631,7 +1655,7 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 		cloneCtx, cloneCancel := context.WithTimeout(ctx, cloneTimeout)
 		defer cloneCancel()
 		mkdir := mkdirAll
-		if err := changeBounded(cloneCtx, filepath.Dir(item.Path), "creating the directory", func(begin func() bool) error {
+		if err := changeBounded(cloneCtx, cloneCtx, filepath.Dir(item.Path), "creating the directory", func(begin func() bool) error {
 			if !begin() {
 				return errChangeNotStarted
 			}
@@ -2220,28 +2244,6 @@ func CloneRepo(parent context.Context, org, ghRepoName, targetPath string) error
 	cmd := proc.Command(ctx, "gh", "repo", "clone", fmt.Sprintf("%s/%s", org, ghRepoName), targetPath)
 	return runCmd(cmd)
 }
-
-// DeleteLocalRepo removes the local directory for an archived repository. It
-// returns when ctx ends even if the filesystem does not answer. A context
-// that has already ended, or ends while the path is being validated, stops
-// the delete before anything is removed; a removal already running then
-// holds path, so nothing else acts on it until it ends.
-func DeleteLocalRepo(ctx context.Context, workspace, path string) error {
-	remove, validate := removeAll, validateWorkspacePath
-	return changeBounded(ctx, path, "deleting", func(begin func() bool) error {
-		if err := validate(workspace, path); err != nil {
-			return err
-		}
-		if !begin() {
-			return errChangeNotStarted
-		}
-		return remove(path)
-	})
-}
-
-// validateWorkspacePath is the containment check DeleteLocalRepo runs before
-// removing anything; tests swap it to block.
-var validateWorkspacePath = ValidateWorkspacePath
 
 // ValidateWorkspacePath rejects paths outside workspace, including existing symlinks.
 func ValidateWorkspacePath(workspace, path string) error {
