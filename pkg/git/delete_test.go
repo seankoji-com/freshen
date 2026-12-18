@@ -143,9 +143,10 @@ func TestDeleteRefusesUnsafeCheckout(t *testing.T) {
 				runGit(t, workspace, "init")
 			case "plain", "gitfile", "git link":
 				move(meta, filepath.Join(workspace, "elsewhere"))
-				if name == "gitfile" {
+				switch name {
+				case "gitfile":
 					write(meta)
-				} else if name == "git link" {
+				case "git link":
 					archiveLink(t, filepath.Join(workspace, "elsewhere"), meta)
 				}
 			case "file", "target link":

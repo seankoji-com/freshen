@@ -31,8 +31,8 @@ func DeleteLocalRepo(parent context.Context, workspace, path, owner string, repo
 		if err != nil {
 			return err
 		}
-		if err := validate(workspace); err != nil {
-			return err
+		if validationErr := validate(workspace); validationErr != nil {
+			return validationErr
 		}
 		root, err := os.OpenRoot(workspace)
 		if err != nil {
@@ -56,8 +56,8 @@ func DeleteLocalRepo(parent context.Context, workspace, path, owner string, repo
 		if !slices.ContainsFunc(entries, func(d fs.DirEntry) bool { return d.Name() == local }) {
 			return errors.New("checkout name differs on disk")
 		}
-		if err := checkCheckout(ctx, root, local, target, host, owner, repo.Name); err != nil {
-			return err
+		if checkoutErr := checkCheckout(ctx, root, local, target, host, owner, repo.Name); checkoutErr != nil {
+			return checkoutErr
 		}
 		// Anchor removal to the workspace handle and recheck the leaf after
 		// the slower Git reads. There is no atomic compare-and-remove syscall.
@@ -118,8 +118,8 @@ func checkCheckout(ctx context.Context, root *os.Root, local string, target fs.F
 	if err != nil || !meta.IsDir() {
 		return errors.New("expected a standalone checkout with its own .git directory")
 	}
-	if err := checkCheckoutTree(ctx, checkout); err != nil {
-		return err
+	if treeErr := checkCheckoutTree(ctx, checkout); treeErr != nil {
+		return treeErr
 	}
 
 	// Don't let an inherited GIT_DIR, GIT_WORK_TREE or command-line config
@@ -132,8 +132,8 @@ func checkCheckout(ctx context.Context, root *os.Root, local string, target fs.F
 			key = strings.ToUpper(key)
 			return strings.HasPrefix(key, "GIT_") && key != "GIT_CONFIG_NOSYSTEM"
 		})
-		out, err := outputCmd(cmd)
-		return string(out), err
+		out, readErr := outputCmd(cmd)
+		return string(out), readErr
 	}
 	out, err := read("rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
 	paths := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
@@ -143,7 +143,7 @@ func checkCheckout(ctx context.Context, root *os.Root, local string, target fs.F
 	for i, expected := range []fs.FileInfo{target, meta, meta} {
 		actual, statErr := os.Stat(filepath.FromSlash(paths[i]))
 		if statErr != nil || !os.SameFile(actual, expected) {
-			return errors.New("Git reported a different checkout or metadata directory")
+			return errors.New("git reported a different checkout or metadata directory")
 		}
 	}
 
