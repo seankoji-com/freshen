@@ -2,7 +2,7 @@
 
 ## Runtime requirements
 
-- **Go** 1.26+ (compiled binary is self-contained)
+- **Go** 1.26.9 or later is required only when building from source.
 - **Git** — all git operations use the local `git` binary
 - **GitHub CLI (`gh`)** — all GitHub API calls go through `gh`. Must be authenticated (`gh auth status`). Used for:
   - `gh repo list` — org repository enumeration
@@ -46,4 +46,4 @@ No Docker image. CI/CD via GitHub Actions in .github/workflows/.
 
 ## Go version requirement
 
-Go 1.26+ (go.mod: 1.26.5).
+The minimum Go version in `go.mod` is 1.26.9. If you build with Go 1.27, use 1.27.2 or later for the Windows fix in [GO-2026-6604](https://pkg.go.dev/vuln/GO-2026-6604).
