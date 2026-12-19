@@ -155,7 +155,7 @@ func (m Model) fleetStrip(width int) []string {
 	line := th.dim.Render("No self-hosted requests in queue · freshen fleet status")
 	switch {
 	case !m.queueKnown():
-		line = th.dim.Render("Queue coverage incomplete · 2 Actions")
+		line = th.dim.Render("Queue coverage incomplete · press 2 for Actions")
 	case first != nil:
 		age := ""
 		if !first.CreatedAt.IsZero() {

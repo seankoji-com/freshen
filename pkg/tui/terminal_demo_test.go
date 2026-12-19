@@ -159,7 +159,7 @@ func demoFixtureModel() Model {
 			Steps: []jobs.GHJobStep{{Number: 1, Name: "Checkout", Status: "completed", Conclusion: "success"}, {Number: 2, Name: "Upload assets", Status: "completed", Conclusion: "failure"}}},
 	)
 	m.Runners = append(m.Runners,
-		&jobs.RunnerItem{ID: "runner-2", Name: "linux-builder", Platform: "Linux/X64", Status: jobs.RunnerIdle, Tags: []string{"self-hosted", "Linux", "X64"}},
+		&jobs.RunnerItem{ID: "runner-2", Name: "mbp-alpha", Platform: "Linux/X64", Status: jobs.RunnerIdle, Tags: []string{"self-hosted", "Linux", "X64"}},
 		&jobs.RunnerItem{ID: "runner-3", Name: "windows-builder", Platform: "Windows/X64", Status: jobs.RunnerOffline, Tags: []string{"self-hosted", "Windows"}},
 	)
 

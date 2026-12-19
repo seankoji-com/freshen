@@ -64,7 +64,7 @@ func TestFleetQueueFreshness(t *testing.T) {
 	if m.hasFleetRequest() || m.matchHint(j) != "" || strings.Contains(m.runnerDetailContent(), "Queued label match") {
 		t.Error("stale queue still offers live demand")
 	}
-	if line := stripped(m.fleetStrip(130)[1]); !strings.Contains(line, "Queue coverage incomplete") {
+	if line := stripped(m.fleetStrip(50)[1]); !strings.Contains(line, "Queue coverage incomplete · press 2 for Actions") {
 		t.Errorf("expected unknown demand: %s", line)
 	}
 }
@@ -80,12 +80,14 @@ func TestFleetWidePreview(t *testing.T) {
 	m.ActiveFocus = FocusRunners
 	m.ScreenCursor[FocusRunners] = "runner-1"
 	m.macTargets = []string{"mac-builder"}
-	m.dockerTargets = []string{"linux-builder", "mbp-beta"}
+	m.dockerTargets = []string{"mbp-alpha", "mbp-beta"}
 	m.JobQueue[3].CreatedAt = time.Now().Add(-96 * time.Second)
 	screen := renderAt(m, 150, 19)
 	t.Log("\n" + screen)
-	if !strings.Contains(stripped(screen), "Queued label matches") {
-		t.Fatal("missing demand in runner preview")
+	for _, want := range []string{"Queued label matches", "Docker 1/2", "mbp-alpha", "Check mbp-beta"} {
+		if !strings.Contains(stripped(screen), want) {
+			t.Errorf("runner preview missing %q", want)
+		}
 	}
 }
 
