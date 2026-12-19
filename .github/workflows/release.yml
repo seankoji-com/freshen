@@ -30,7 +30,7 @@ jobs:
             exit 1
           fi
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with: {distribution: goreleaser, version: v2.18.2}
+        with: {distribution: goreleaser, version: v2.18.2, args: release}
         env:
           # Publishes the GitHub release in this repository.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
