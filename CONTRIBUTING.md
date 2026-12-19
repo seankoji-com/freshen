@@ -155,6 +155,21 @@ gh api /user
 
 ---
 
+## Release through Homebrew
+
+Before tagging, confirm that the owner of `HOMEBREW_TAP_GITHUB_TOKEN` has granted it
+**Contents** and **Pull requests** write access to `seankoji-com/homebrew-tap`.
+The release workflow checks only that the secret exists.
+
+After tagging the merged commit, verify that the Release workflow publishes
+the archives and opens a tap PR from `formula/freshen-<version>`. Compare the
+four formula downloads and hashes with the release's `checksums.txt`. If the
+release exists but the PR is missing, check the tap branch and repair the
+formula PR without moving the tag.
+
+Merge the tap PR after its checks pass, then upgrade Freshen on the target Mac.
+Verify `freshen -v`, `freshen fleet --help` and `brew test seankoji-com/tap/freshen`.
+
 ## Questions?
 
 If you run into issues or have questions, feel free to open an issue in the repository or reach out to the maintainers.
