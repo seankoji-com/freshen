@@ -1,6 +1,6 @@
 module github.com/seankoji-com/freshen
 
-go 1.26.5
+go 1.26.12
 
 require (
 	github.com/charmbracelet/bubbles v1.0.1

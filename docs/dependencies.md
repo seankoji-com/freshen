@@ -46,4 +46,4 @@ No Docker image. CI/CD via GitHub Actions in .github/workflows/.
 
 ## Go version requirement
 
-Go 1.26+ (go.mod: 1.26.5).
+Go 1.26.12 or later.
