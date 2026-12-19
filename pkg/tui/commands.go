@@ -15,6 +15,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/seankoji-com/freshen/internal/fleet"
 	"github.com/seankoji-com/freshen/pkg/git"
 	"github.com/seankoji-com/freshen/pkg/jobs"
 )
@@ -26,7 +27,8 @@ func (m Model) loadRunnersCmd() tea.Cmd {
 	org := m.TargetOrg
 	return func() tea.Msg {
 		runners, err := fetchOrgRunners(org)
-		return loadedRunnersMsg{runners: runners, err: err}
+		docker, mac := fleet.Targets(org)
+		return loadedRunnersMsg{runners: runners, err: err, docker: docker, mac: mac}
 	}
 }
 
@@ -38,9 +40,9 @@ func (m *Model) startRunnerFetch() tea.Cmd {
 }
 
 // runnersVisible reports whether the current screen renders runner data.
-// Repositories, Actions and Concerns do not, so the runner poll pauses there.
+// Repositories, the runs list and Concerns do not, so the runner poll pauses there.
 func (m Model) runnersVisible() bool {
-	return m.ActiveFocus == FocusRunners || m.ActiveFocus == FocusOverview
+	return m.ActiveFocus == FocusRunners || m.ActiveFocus == FocusOverview || (m.ActiveFocus == FocusJobs && m.QueueView)
 }
 
 // resumeRunnerPolling refreshes runner data on entering a screen that shows it,

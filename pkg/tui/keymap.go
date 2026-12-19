@@ -22,7 +22,7 @@ type keyMap struct {
 	Menu, Browser, Copy key.Binding
 
 	// Actions screen.
-	ToggleQueue, CycleRuns key.Binding
+	ToggleQueue, CycleRuns, FleetQueue key.Binding
 
 	// Repositories and Concerns.
 	PrevTab, NextTab, Sync, SyncAll, Switch, Push, Prune, Delete key.Binding
@@ -57,6 +57,7 @@ var baseKeys = keyMap{
 	Browser: key.NewBinding(key.WithKeys("o"), key.WithHelp("o", "open in GitHub")),
 	Copy:    key.NewBinding(key.WithKeys("y", "c"), key.WithHelp("y", "copy link or runner ID")),
 
+	FleetQueue:  key.NewBinding(key.WithKeys("v"), key.WithHelp("v", "oldest self-hosted job")),
 	ToggleQueue: key.NewBinding(key.WithKeys("v"), key.WithHelp("v", "toggle runs / job queue")),
 	CycleRuns:   key.NewBinding(key.WithKeys("f"), key.WithHelp("f", "runs: active / needs attention / recent")),
 
@@ -103,6 +104,7 @@ func (m Model) keys() keyMap {
 	}
 	actionsList := free && m.ActiveFocus == FocusJobs && m.OpenRun == nil
 	k.ToggleQueue.SetEnabled(actionsList)
+	k.FleetQueue.SetEnabled(list && m.ActiveFocus == FocusRunners && m.hasFleetRequest())
 	k.CycleRuns.SetEnabled(actionsList && !m.QueueView)
 	repoDetail := free && repoScreen && m.Detail
 	k.PrevTab.SetEnabled(repoDetail)
@@ -171,6 +173,7 @@ func (m Model) footerBindings() []key.Binding {
 		add(pair(k.Up, k.Down, "scroll"), relabel(k.Back, "back"), pair(k.PrevTab, k.NextTab, "tab"), relabel(k.Menu, "actions"), relabel(k.Refresh, "refresh"), k.Quit, relabel(k.Help, "keys"))
 	default:
 		if len(m.entries()) == 0 {
+			add(k.FleetQueue)
 			if (m.OpenRun != nil || m.QueueView || m.detailVisible()) && k.Back.Enabled() {
 				add(relabel(k.Back, "back"))
 			}
@@ -181,7 +184,7 @@ func (m Model) footerBindings() []key.Binding {
 		if (m.OpenRun != nil || m.QueueView) && k.Back.Enabled() {
 			first = append(first, relabel(k.Back, "back"))
 		}
-		first = append(first, relabel(k.ToggleQueue, queue), relabel(k.CycleRuns, "filter runs"),
+		first = append(first, k.FleetQueue, relabel(k.ToggleQueue, queue), relabel(k.CycleRuns, "filter runs"),
 			relabel(k.Menu, "actions"), relabel(k.Refresh, "refresh"), relabel(k.Jump, "screens"), k.Quit, relabel(k.Help, "keys"))
 		add(first...)
 	}
@@ -203,7 +206,7 @@ func (m Model) helpGroups() []helpGroup {
 		{"Anywhere", []key.Binding{k.Jump, k.NextScreen, k.PrevScreen, k.Back, k.Filter, k.Refresh, k.Help, k.Quit, k.ForceQuit}},
 		{"Move", []key.Binding{k.Up, k.Down, k.PageUp, k.PageDown, k.Home, k.End, k.Open}},
 		{"Selection", []key.Binding{k.Menu, k.Browser, k.Copy}},
-		{"Actions", []key.Binding{k.ToggleQueue, k.CycleRuns}},
+		{"Actions", []key.Binding{k.FleetQueue, k.ToggleQueue, k.CycleRuns}},
 		{"Repository", []key.Binding{k.PrevTab, k.NextTab, k.Sync, k.SyncAll, k.Switch, k.Push, k.Prune, k.Delete}},
 	}
 	out := groups[:0]
