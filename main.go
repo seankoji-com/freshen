@@ -96,6 +96,23 @@ func configConcurrency(value int) int {
 // firstSetup is the first-run workspace prompt; tests swap it.
 var firstSetup = runFirstSetup
 
+// Abs cleans away link/.. before the deletion guard can inspect it.
+func workspacePath(dir string) (string, error) {
+	offset := 0
+	for _, part := range strings.Split(filepath.ToSlash(dir), "/") {
+		start := offset
+		offset += len(part) + 1
+		if part != ".." {
+			continue
+		}
+		info, err := os.Lstat(filepath.Clean(dir[:start]))
+		if err != nil || !info.IsDir() {
+			return "", errors.New("ambiguous workspace path before .., use a direct directory path")
+		}
+	}
+	return filepath.Abs(dir)
+}
+
 // resolveWorkspace returns the directory this session works in and the config
 // to keep using. An interactive run with no workspace configured and no -dir
 // asks for one first, and this session then uses the workspace chosen.
@@ -246,9 +263,10 @@ func main() {
 	}
 	validatePrerequisites(false, ownerFlag != "")
 
-	absDir, err := filepath.Abs(targetDir)
-	if err == nil {
-		targetDir = absDir
+	targetDir, err = workspacePath(targetDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "freshen: %v\n", err)
+		os.Exit(1)
 	}
 
 	// ctx is cancelled on Ctrl+C/SIGTERM/terminal-close (SIGHUP), and again
@@ -414,11 +432,13 @@ func runNonInteractive(ctx context.Context, targetDir, targetOrg string, deleteA
 			if !deleteArchived {
 				continue
 			}
-			if _, statErr := os.Stat(localPath); statErr == nil {
+			if _, statErr := os.Lstat(localPath); statErr == nil {
 				fmt.Printf("↳ Deleting local directory for archived repo '%s'...\n", localDir)
-				if delErr := deleteLocalRepo(ctx, targetDir, localPath); delErr != nil {
+				if delErr := deleteLocalRepo(ctx, targetDir, localPath, targetOrg, ghRepo); delErr != nil {
 					fmt.Printf("  ↳ Warning: failed to delete '%s': %v\n", localPath, delErr)
 				}
+			} else if !os.IsNotExist(statErr) {
+				fmt.Printf("  ↳ Warning: cannot inspect '%s': %v\n", localPath, statErr)
 			}
 			continue
 		}

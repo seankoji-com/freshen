@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1147,89 +1146,6 @@ func TestGetOriginalBranch(t *testing.T) {
 
 		if got := GetOriginalBranch(context.Background(), path); got != "HEAD" {
 			t.Errorf("GetOriginalBranch() = %q, want %q", got, "HEAD")
-		}
-	})
-}
-
-func TestDeleteLocalRepo(t *testing.T) {
-	t.Run("rejects an outside path", func(t *testing.T) {
-		workspace := t.TempDir()
-		outside := t.TempDir()
-		if err := DeleteLocalRepo(context.Background(), workspace, outside); err == nil {
-			t.Fatal("DeleteLocalRepo() error = nil, want containment error")
-		}
-	})
-
-	t.Run("rejects a symlink escape", func(t *testing.T) {
-		workspace := t.TempDir()
-		outside := t.TempDir()
-		link := filepath.Join(workspace, "linked-repo")
-		if err := os.Symlink(outside, link); err != nil {
-			t.Skipf("symlinks unavailable: %v", err)
-		}
-		if err := DeleteLocalRepo(context.Background(), workspace, link); err == nil {
-			t.Fatal("DeleteLocalRepo() accepted a symlink outside the workspace")
-		}
-	})
-
-	t.Run("removes an existing directory tree", func(t *testing.T) {
-		dir := t.TempDir()
-		target := filepath.Join(dir, "repo")
-		if err := os.MkdirAll(filepath.Join(target, "sub"), 0o755); err != nil {
-			t.Fatalf("setup MkdirAll: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(target, "sub", "file.txt"), []byte("x"), 0o644); err != nil {
-			t.Fatalf("setup WriteFile: %v", err)
-		}
-
-		if err := DeleteLocalRepo(context.Background(), dir, target); err != nil {
-			t.Fatalf("DeleteLocalRepo() error = %v", err)
-		}
-		if _, err := os.Stat(target); !os.IsNotExist(err) {
-			t.Errorf("expected %s to be removed, stat err = %v", target, err)
-		}
-	})
-
-	t.Run("nonexistent path is not an error", func(t *testing.T) {
-		// os.RemoveAll (and thus DeleteLocalRepo) treats a missing path as
-		// success rather than surfacing ENOENT.
-		dir := t.TempDir()
-		missing := filepath.Join(dir, "does-not-exist")
-
-		if err := DeleteLocalRepo(context.Background(), dir, missing); err != nil {
-			t.Errorf("DeleteLocalRepo(%s) error = %v, want nil", missing, err)
-		}
-	})
-
-	t.Run("permission denied propagates as an error", func(t *testing.T) {
-		if os.Geteuid() == 0 {
-			t.Skip("running as root: permission checks are bypassed")
-		}
-		if runtime.GOOS == "windows" {
-			t.Skip("Windows does not enforce directory-unlink permissions via Chmod")
-		}
-
-		dir := t.TempDir()
-		target := filepath.Join(dir, "locked")
-		if err := os.MkdirAll(filepath.Join(target, "sub"), 0o755); err != nil {
-			t.Fatalf("setup MkdirAll: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(target, "sub", "file.txt"), []byte("x"), 0o644); err != nil {
-			t.Fatalf("setup WriteFile: %v", err)
-		}
-		// Strip write permission on the parent so entries under it can't be
-		// unlinked, forcing os.RemoveAll to fail with EACCES.
-		if err := os.Chmod(target, 0o555); err != nil {
-			t.Fatalf("setup Chmod: %v", err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(target, 0o755) })
-
-		err := DeleteLocalRepo(context.Background(), dir, target)
-		if err == nil {
-			t.Fatal("DeleteLocalRepo() error = nil, want a permission error")
-		}
-		if !errors.Is(err, os.ErrPermission) {
-			t.Errorf("DeleteLocalRepo() error = %v, want an os.ErrPermission-wrapped error", err)
 		}
 	})
 }

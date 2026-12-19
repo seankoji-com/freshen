@@ -146,20 +146,16 @@ func fileSize(path string) int64 {
 // and the path stays held: sync, switch, prune, publish and another delete
 // all refuse it until the removal ends, then work again.
 func TestDeleteIsBoundedAndHoldsItsPath(t *testing.T) {
-	// Every git and gh call fails at once, so an operation that wrongly
-	// proceeds fails the test instead of reaching GitHub or hanging.
-	wrapCommands(t, map[string]string{"git": "exit 1", "gh": "exit 1"})
+	workspace, path := archiveFixture(t, "archived", archivedRepo.URL)
+	wrapCommands(t, map[string]string{"gh": "exit 1"})
 	runnerBlocksOn(t, true, func([]string) bool { return true })
-	workspace := t.TempDir()
-	path := filepath.Join(workspace, "archived")
-	if err := os.Mkdir(path, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	release := make(chan struct{})
+	finished := make(chan struct{})
 	original := removeAll
-	removeAll = func(p string) error {
+	removeAll = func(_ *os.Root, _ string) error {
 		<-release
-		return original(p)
+		close(finished)
+		return nil
 	}
 	released := false
 	t.Cleanup(func() {
@@ -169,10 +165,14 @@ func TestDeleteIsBoundedAndHoldsItsPath(t *testing.T) {
 		removeAll = original
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	// The shorter validation budget must stop applying once removal starts.
+	originalTimeout := branchReadTimeout
+	branchReadTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { branchReadTimeout = originalTimeout })
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	returned := make(chan error, 1)
-	go func() { returned <- DeleteLocalRepo(ctx, workspace, path) }()
+	go func() { returned <- DeleteLocalRepo(ctx, workspace, path, "org", archivedRepo) }()
 	var err error
 	select {
 	case err = <-returned:
@@ -182,12 +182,15 @@ func TestDeleteIsBoundedAndHoldsItsPath(t *testing.T) {
 	if !errors.Is(err, ErrUnfinishedChange) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "still running") {
 		t.Fatalf("hung delete returned %v", err)
 	}
+	if ctx.Err() == nil {
+		t.Fatal("validation deadline interrupted an already started removal")
+	}
 
 	item := &RepoItem{Name: "archived", Path: path, DefaultBranch: "main", CurrentBranch: "main"}
 	quick, cancelQuick := context.WithTimeout(context.Background(), time.Second)
 	defer cancelQuick()
 	refusals := map[string]error{
-		"delete": DeleteLocalRepo(quick, workspace, path),
+		"delete": DeleteLocalRepo(quick, workspace, path, "org", archivedRepo),
 		"switch": SwitchBranch(context.Background(), item.Clone(), "main"),
 		"push":   CommitPushPRAndSwitchDefault(context.Background(), item.Clone()),
 	}
@@ -215,8 +218,10 @@ func TestDeleteIsBoundedAndHoldsItsPath(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the delete did not complete once the filesystem answered: %v", err)
+	select {
+	case <-finished:
+	default:
+		t.Fatal("released the held path before removal completed")
 	}
 }
 
@@ -341,19 +346,14 @@ func TestDirExistsTellsMissingFromFailed(t *testing.T) {
 // being validated, removes nothing: it reports that it was not started, and a
 // validation that finishes after the deadline cannot start the removal.
 func TestCancelledDeleteNeverStartsRemoval(t *testing.T) {
-	newArchived := func(t *testing.T) (workspace, path string) {
-		workspace = t.TempDir()
-		path = filepath.Join(workspace, "archived")
-		if err := os.Mkdir(path, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		return workspace, path
+	newArchived := func(t *testing.T) (string, string) {
+		return archiveFixture(t, "archived", archivedRepo.URL)
 	}
 	var removed []string
 	originalRemove := removeAll
-	removeAll = func(p string) error {
+	removeAll = func(_ *os.Root, p string) error {
 		removed = append(removed, p)
-		return originalRemove(p)
+		return nil
 	}
 	t.Cleanup(func() { removeAll = originalRemove })
 
@@ -362,7 +362,7 @@ func TestCancelledDeleteNeverStartsRemoval(t *testing.T) {
 		workspace, path := newArchived(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		err := DeleteLocalRepo(ctx, workspace, path)
+		err := DeleteLocalRepo(ctx, workspace, path, "org", archivedRepo)
 		if err == nil || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "nothing was changed") {
 			t.Fatalf("cancelled delete returned %v", err)
 		}
@@ -390,16 +390,20 @@ func TestCancelledDeleteNeverStartsRemoval(t *testing.T) {
 		release := make(chan struct{})
 		validated := make(chan struct{})
 		originalValidate := validateWorkspacePath
-		validateWorkspacePath = func(w, p string) error {
+		validateWorkspacePath = func(w string) error {
 			<-release
 			defer close(validated)
-			return originalValidate(w, p)
+			return originalValidate(w)
 		}
 		t.Cleanup(func() { validateWorkspacePath = originalValidate })
 
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		shortBranchReads(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		err := DeleteLocalRepo(ctx, workspace, path)
+		err := DeleteLocalRepo(ctx, workspace, path, "org", archivedRepo)
+		if ctx.Err() != nil {
+			t.Fatal("validation waited for the caller deadline")
+		}
 		if err == nil || errors.Is(err, ErrUnfinishedChange) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "nothing was changed") {
 			t.Fatalf("delete stopped during validation returned %v", err)
 		}
@@ -563,7 +567,8 @@ func TestUnreapableWorktreeRemovalHoldsTheWorktree(t *testing.T) {
 	if details := GetRepoBranchDetails(context.Background(), worktree, "main"); !strings.Contains(details.BranchesErr, "has not finished") {
 		t.Fatalf("a read started on the held worktree: %+v", details)
 	}
-	if err := DeleteLocalRepo(context.Background(), filepath.Dir(worktree), worktree); !errors.Is(err, ErrUnfinishedChange) {
+	interceptRemoval(t, func(*os.Root, string) error { t.Error("held worktree reached removal"); return nil })
+	if err := DeleteLocalRepo(context.Background(), filepath.Dir(worktree), worktree, "org", archivedRepo); !errors.Is(err, ErrUnfinishedChange) {
 		t.Fatalf("DeleteLocalRepo() on the held worktree = %v", err)
 	}
 

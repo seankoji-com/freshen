@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -80,7 +79,7 @@ func runFirstSetup(defaultDir string, existing config.Config) (config.Config, er
 	if m.quit || !m.done {
 		return config.Config{}, fmt.Errorf("setup cancelled")
 	}
-	workspace, err := filepath.Abs(strings.TrimSpace(m.inputs[0].Value()))
+	workspace, err := workspacePath(strings.TrimSpace(m.inputs[0].Value()))
 	if err != nil {
 		return config.Config{}, err
 	}

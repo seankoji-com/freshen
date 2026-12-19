@@ -618,6 +618,51 @@ func TestAppendMissingReposRetainsLocalOnlyRepoAsStale(t *testing.T) {
 	}
 }
 
+func TestDeleteRechecksConfirmedArchive(t *testing.T) {
+	m := smokeFixtureModel()
+	item := m.Repos[1]
+	item.IsArchived = true
+	item.GHRepoName = "remote-name"
+	item.URL = "https://github.com/fixture-org/remote-name"
+	m.ActionTarget = item.Clone()
+	original := deleteLocalRepo
+	t.Cleanup(func() { deleteLocalRepo = original })
+	deleteLocalRepo = func(_ context.Context, workspace, path, owner string, repo git.GHRepoInfo) error {
+		if workspace != m.TargetDir || owner != m.TargetOrg || path != item.Path ||
+			repo.Name != item.GHRepoName || repo.URL != item.URL || !repo.IsArchived {
+			t.Errorf("wrong deletion request %q %q %q %+v", workspace, path, owner, repo)
+		}
+		return fmt.Errorf("origin mismatch")
+	}
+	for name, change := range map[string]func(*Model){
+		"active":       func(m *Model) { m.Repos[1].IsArchived = false },
+		"stale":        func(m *Model) { m.Repos[1].LocalMetadataStale = true },
+		"ambiguous":    func(m *Model) { m.Repos[1].AmbiguousPath = true },
+		"syncing":      func(m *Model) { m.IsSyncing = true },
+		"changed URL":  func(m *Model) { m.Repos[1].URL += "-other" },
+		"changed name": func(m *Model) { m.Repos[1].GHRepoName = "other" },
+		"removed":      func(m *Model) { m.Repos = m.Repos[:1] },
+	} {
+		current := m
+		current.Repos = cloneRepoItems(m.Repos)
+		change(&current)
+		if current.executeAction("delete") != nil || current.BusyAction != "" {
+			t.Fatalf("accepted %s selection", name)
+		}
+	}
+	cmd := m.executeAction("delete")
+	if cmd == nil {
+		t.Fatal("no deletion request for matching selection")
+	}
+	result := cmd().(actionResultMsg)
+	item.CurrentBranch = "refreshed"
+	m.receiveAction(result)
+	if result.err == nil || !strings.Contains(m.ToastMsg, "origin mismatch") || len(m.Repos) != 2 ||
+		len(m.RemovedRepoPaths) != 0 || m.Repos[1].CurrentBranch != "refreshed" {
+		t.Fatalf("refusal lost: %+v %q", result, m.ToastMsg)
+	}
+}
+
 func TestFailedRefreshCannotResurrectDeletedRepository(t *testing.T) {
 	m := smokeFixtureModel()
 	m.OrgRefreshGeneration = 5

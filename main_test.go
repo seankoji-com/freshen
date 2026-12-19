@@ -74,7 +74,10 @@ func stubBatch(t *testing.T, repos []git.GHRepoInfo, clone func(ctx context.Cont
 		}
 		return nil
 	}
-	deleteLocalRepo = func(_ context.Context, _, path string) error {
+	deleteLocalRepo = func(_ context.Context, _, path, owner string, repo git.GHRepoInfo) error {
+		if owner != "org" || !repo.IsArchived || !slices.Contains(repos, repo) {
+			t.Fatalf("unexpected deletion identity %q %+v", owner, repo)
+		}
 		f.deleted = append(f.deleted, filepath.Base(path))
 		return nil
 	}
@@ -121,7 +124,7 @@ func mkdirs(t *testing.T, root string, names ...string) {
 func TestRunNonInteractiveSkipsArchivedRepos(t *testing.T) {
 	repos := []git.GHRepoInfo{
 		{Name: "active"},
-		{Name: "archived-here", IsArchived: true},
+		{Name: "archived-here", IsArchived: true, URL: "https://github.com/org/archived-here"},
 		{Name: "archived-gone", IsArchived: true},
 		{Name: "new-active"},
 	}
@@ -147,6 +150,38 @@ func TestRunNonInteractiveSkipsArchivedRepos(t *testing.T) {
 				t.Errorf("deleted %v, want %v", f.deleted, wantDeleted)
 			}
 		})
+	}
+}
+
+func TestBatchArchiveRefusalSkipsSync(t *testing.T) {
+	dir := t.TempDir()
+	mkdirs(t, dir, "github")
+	entry := git.GHRepoInfo{Name: ".github", IsArchived: true, URL: "https://github.com/org/.github"}
+	f := stubBatch(t, []git.GHRepoInfo{entry}, nil)
+	deleteLocalRepo = func(_ context.Context, workspace, path, owner string, repo git.GHRepoInfo) error {
+		if workspace != dir || path != filepath.Join(dir, "github") || owner != "org" || repo != entry {
+			t.Fatalf("wrong deletion request %q %q %q %+v", workspace, path, owner, repo)
+		}
+		return errors.New("mismatched origin")
+	}
+	out := captureStdout(t, func() { runNonInteractive(t.Context(), dir, "org", true) })
+	if !strings.Contains(out, "mismatched origin") || len(f.synced) != 0 || len(f.cloned) != 0 {
+		t.Fatalf("refusal lost: %+v %s", f, out)
+	}
+}
+
+func TestWorkspacePathRejectsLinkBeforeParent(t *testing.T) {
+	dir := t.TempDir()
+	mkdirs(t, dir, "child")
+	if got, err := workspacePath(dir + "/child/.."); err != nil || got != dir {
+		t.Fatalf("ordinary parent: %q %v", got, err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := workspacePath(link + "/.."); err == nil {
+		t.Fatal("cleaned away symlink traversal")
 	}
 }
 
