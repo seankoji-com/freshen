@@ -50,6 +50,25 @@ func TestFleetVisibility(t *testing.T) {
 	}
 }
 
+func TestFleetQueueFreshness(t *testing.T) {
+	m := smokeFixtureModel()
+	m.ActiveFocus, m.QueueView = FocusJobs, true
+	j := m.JobQueue[3]
+	j.CreatedAt = time.Time{}
+	rows := stripped(m.listContentWidth(130))
+	if !strings.Contains(rows, "no idle match") || strings.Contains(rows, "Waiting 0s") {
+		t.Errorf("missing timestamp should only suppress elapsed time: %s", rows)
+	}
+	m.ActiveFocus = FocusRunners
+	m.LastActionsRefresh = time.Now().Add(-time.Hour)
+	if m.hasFleetRequest() || m.matchHint(j) != "" || strings.Contains(m.runnerDetailContent(), "Queued label match") {
+		t.Error("stale queue still offers live demand")
+	}
+	if line := stripped(m.fleetStrip(130)[1]); !strings.Contains(line, "Queue coverage incomplete") {
+		t.Errorf("expected unknown demand: %s", line)
+	}
+}
+
 func TestFleetWidePreview(t *testing.T) {
 	previous := lipgloss.ColorProfile()
 	saved := th

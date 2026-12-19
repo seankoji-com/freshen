@@ -315,7 +315,7 @@ func (m Model) runnerPreview(e screenEntry) []string {
 	} else {
 		lines = append(lines, "", th.dim.Render("No active job assignment."))
 	}
-	if m.fleetKnown() && !m.JobQueueFetchFailed {
+	if m.fleetKnown() && m.queueKnown() {
 		shown := 0
 		for _, j := range m.JobQueue {
 			if fleetRequest(j) && matchesRequest(r, j) {

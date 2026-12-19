@@ -33,8 +33,13 @@ func (m Model) fleetKnown() bool {
 	return !m.RunnerPermissionDenied && !m.RunnerFetchFailed && !m.LastRunnersRefresh.IsZero() && time.Since(m.LastRunnersRefresh) < 3*runnerJobTickInterval
 }
 
+func (m Model) queueKnown() bool {
+	return !m.JobQueueFetchFailed && m.ActionsCoverage == "" && !m.LastActionsRefresh.IsZero() &&
+		time.Since(m.LastActionsRefresh) < 3*max(jobQueueTickInterval, m.queuePollInterval)
+}
+
 func (m Model) matchHint(j *jobs.JobItem) string {
-	if !fleetRequest(j) || !m.fleetKnown() || m.JobQueueFetchFailed {
+	if !fleetRequest(j) || !m.fleetKnown() || !m.queueKnown() {
 		return ""
 	}
 	var idle, busy, other int
@@ -69,7 +74,7 @@ func (m Model) hasFleetRequest() bool {
 }
 
 func (m Model) oldestFleetRequest() (*jobs.JobItem, int) {
-	if m.JobQueueFetchFailed || m.ActionsCoverage != "" {
+	if !m.queueKnown() {
 		return nil, 0
 	}
 	var first *jobs.JobItem
@@ -149,7 +154,7 @@ func (m Model) fleetStrip(width int) []string {
 	first, count := m.oldestFleetRequest()
 	line := th.dim.Render("No self-hosted requests in queue · freshen fleet status")
 	switch {
-	case m.JobQueueFetchFailed || m.LastActionsRefresh.IsZero() || m.ActionsCoverage != "":
+	case !m.queueKnown():
 		line = th.dim.Render("Queue coverage incomplete · 2 Actions")
 	case first != nil:
 		age := ""

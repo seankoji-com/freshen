@@ -480,9 +480,9 @@ func (m Model) entries() []screenEntry {
 				}
 				if !j.CreatedAt.IsZero() && j.Status == jobs.JobQueued {
 					subtitle = "Waiting " + jobs.FormatDuration(time.Since(j.CreatedAt)) + " · " + subtitle
-					if hint := m.matchHint(j); hint != "" {
-						subtitle = hint + " · " + subtitle
-					}
+				}
+				if hint := m.matchHint(j); hint != "" {
+					subtitle = hint + " · " + subtitle
 				}
 				entries = append(entries, screenEntry{key: j.ID, index: i,
 					status: stateBadge(j.Status), item: j.Name, detail: subtitle,
@@ -940,7 +940,7 @@ func (m Model) runnerDetailContent() string {
 	} else {
 		content += "\nNo active job assignment reported."
 	}
-	if m.fleetKnown() && !m.JobQueueFetchFailed {
+	if m.fleetKnown() && m.queueKnown() {
 		for _, j := range m.JobQueue {
 			if fleetRequest(j) && matchesRequest(r, j) {
 				content += "\nQueued label match: " + j.Name + " · " + j.Repo

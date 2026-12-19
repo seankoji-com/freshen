@@ -338,6 +338,8 @@ func (m *Model) handleLoadedJobQueueMsg(msg loadedJobQueueMsg) tea.Cmd {
 	m.LastActionsRefresh = time.Now()
 	m.noteFetchSuccess(fetchSourceJobQueue)
 	m.processJobQueueUpdate(msg.queue, msg.history)
+	// Capture the adaptive cadence once per snapshot, not once per job row.
+	m.queuePollInterval = m.actionsPollInterval()
 	if (len(m.Runners) == 0 && m.LastRunnersRefresh.IsZero()) || m.RunnerPermissionDenied {
 		m.Runners = extractRunnersFromJobQueue(msg.queue, m.Runners)
 	}

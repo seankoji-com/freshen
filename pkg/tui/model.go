@@ -187,6 +187,7 @@ type Model struct {
 	ActionURL          string
 	BusyAction         string
 	LastActionsRefresh time.Time
+	queuePollInterval  time.Duration
 	RunLoading         bool
 	RepoDetailLoading  string            // repository path whose branch details are being read
 	RepoDetailQueued   string            // repository path to read once RepoDetailLoading completes
