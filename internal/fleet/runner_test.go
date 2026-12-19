@@ -13,6 +13,26 @@ import (
 	"testing"
 )
 
+func TestLaunchAgentRunning(t *testing.T) {
+	const header = "PID\tStatus\tLabel\n"
+	const name = "actions.runner.acme.mac-alpha"
+	for _, tc := range []struct {
+		list        string
+		up, unknown bool
+	}{
+		{header + "42\t0\t" + name, true, false},
+		{header + "42\t0\t" + name + "-other", false, false},
+		{header + "-\t0\t" + name, false, true},
+		{"", false, true},
+		{header + "42\t0", false, true},
+	} {
+		up, err := launchAgentRunning(tc.list, name)
+		if up != tc.up || (err != nil) != tc.unknown {
+			t.Errorf("list %q: up=%v err=%v", tc.list, up, err)
+		}
+	}
+}
+
 func TestProvisionMacOSConfigEnvironment(t *testing.T) {
 	useTempConfig(t)
 	home := filepath.Join(t.TempDir(), "home with spaces")

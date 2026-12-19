@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/log"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-isatty"
 )
@@ -121,6 +120,9 @@ func isTTY() bool {
 // gumOutput runs gum in capture mode (no terminal control) and returns trimmed
 // stdout. Used for widgets that emit a value line like `gum choose`.
 func gumOutput(args ...string) (string, error) {
+	if err := checkGum(); err != nil {
+		return "", err
+	}
 	cmd := exec.Command("gum", args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stderr = os.Stderr
@@ -134,10 +136,14 @@ func gumOutput(args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-func checkGum() {
-	if _, err := exec.LookPath("gum"); err != nil {
-		log.Fatal("gum is required but not on PATH", "install", "brew install charmbracelet/tap/gum")
+func checkGum() error {
+	if !isatty.IsTerminal(os.Stdin.Fd()) || !isTTY() {
+		return fmt.Errorf("fleet prompts require an interactive terminal on stdin and stderr")
 	}
+	if _, err := exec.LookPath("gum"); err != nil {
+		return fmt.Errorf("fleet prompts require gum on PATH (brew install gum): %w", err)
+	}
+	return nil
 }
 
 // promptText asks for a single-line value with themed styling, optionally
@@ -400,10 +406,11 @@ func runWithSpinner(title, dir string, args ...string) (string, error) {
 		out, err := runTimed(composeTimeout, dir, true, args[0], args[1:]...)
 		return strings.TrimSpace(string(out)), err
 	}
-	if _, err := exec.LookPath("gum"); err != nil {
+	if !isTTY() {
 		return run()
 	}
-	if !isTTY() {
+	if _, err := exec.LookPath("gum"); err != nil {
+		infoLine(title + " (no spinner, gum unavailable on PATH)")
 		return run()
 	}
 	spinArgs := append([]string{"spin", "--spinner", "dot",

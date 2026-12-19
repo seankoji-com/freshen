@@ -6,9 +6,10 @@ import sys
 
 
 def agents(binary, home):
-    env = {"PATH": f"{home}/.orbstack/bin:/Applications/Docker.app/Contents/Resources/bin:"
-                   "/Applications/OrbStack.app/Contents/MacOS/xbin:/opt/homebrew/bin:"
-                   "/usr/local/bin:/usr/bin:/bin"}
+    paths = (Path("/usr/bin"), Path("/bin"), Path("/opt/homebrew/bin"),
+             Path("/usr/local/bin"), Path("/Applications/Docker.app/Contents/Resources/bin"),
+             Path("/Applications/OrbStack.app/Contents/MacOS/xbin"), home / ".orbstack/bin")
+    env = {"PATH": os.pathsep.join(str(path) for path in paths if path.is_dir())}
     for key in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
         if os.environ.get(key):
             env[key] = os.environ[key]
@@ -25,13 +26,25 @@ def agents(binary, home):
         yield label, plan
 
 
-if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("Usage: python3 scripts/fleet-launchd.py /absolute/path/to/freshen new-directory")
-    binary, output = map(Path, sys.argv[1:])
+def generate(binary, output):
+    if os.geteuid() == 0 or "SUDO_USER" in os.environ:
+        sys.exit("Run as the login user without sudo")
+    # Keep Homebrew's stable link across upgrades and Cellar cleanups.
     if not binary.is_absolute() or not binary.is_file() or not os.access(binary, os.X_OK):
         sys.exit("Expected an absolute path to an executable Freshen binary")
     output.mkdir(mode=0o700)
-    for name, settings in agents(binary, Path.home()):
-        with (output / (name + ".plist")).open("xb") as stream:
-            plistlib.dump(settings, stream)
+    directory = os.open(output, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for name, settings in agents(binary, Path.home()):
+            fd = os.open(name + ".plist", os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                         0o600, dir_fd=directory)
+            with os.fdopen(fd, "wb") as stream:
+                plistlib.dump(settings, stream)
+    finally:
+        os.close(directory)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit("Usage: python3 scripts/fleet-launchd.py /absolute/path/to/freshen new-directory")
+    generate(Path(sys.argv[1]), Path(sys.argv[2]))

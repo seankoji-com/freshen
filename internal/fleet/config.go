@@ -367,8 +367,6 @@ func load() (*Config, error) {
 // ensureConfigured prompts interactively (gum) for anything the config is
 // missing — chiefly the org, which is never assumed.
 func (c *Config) ensureConfigured() error {
-	checkGum()
-
 	if c.Org == "" {
 		org, err := promptText("GitHub org (owner) these runners belong to", "e.g. my-org", "", false)
 		if err != nil {

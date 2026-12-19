@@ -131,6 +131,9 @@ func TestLockWaitEndsAtRunDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unlock()
+	if release, lockErr := lockFile(path, false); release != nil || !errors.Is(lockErr, errLocked) {
+		t.Fatalf("contended lock returned release=%t err=%v", release != nil, lockErr)
+	}
 	setOpCtx(t, 150*time.Millisecond)
 	within(t, 3*time.Second, "lockFile", func() {
 		if _, err := lockFile(path, true); !errors.Is(err, context.DeadlineExceeded) {

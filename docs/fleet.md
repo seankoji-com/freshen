@@ -26,7 +26,7 @@ For a new host, install Docker with Compose and Gum for prompts. Run `freshen fl
 
 ## Switch scheduled jobs on macOS
 
-Generate files for inspection from the Freshen source tree with Python 3. Supply the absolute path of the installed binary and a new output directory.
+Run the generator as your login user without sudo. Choose a new directory inside a folder you control. Use Homebrew’s stable executable link so the jobs keep working after upgrades.
 
 ```sh
 python3 scripts/fleet-launchd.py /opt/homebrew/bin/freshen ./fleet-agents

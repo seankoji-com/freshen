@@ -623,7 +623,9 @@ func printSummary(cfg *Config, linuxCount int, lres, mres *ReconcileResult) {
 
 // cmdInteractive drives the gum-based flow, asking for what it needs.
 func cmdInteractive(cfg *Config) error {
-	checkGum()
+	if err := checkGum(); err != nil {
+		return err
+	}
 
 	titleHeader()
 	if cfg.Org == "" {
@@ -678,7 +680,9 @@ func cmdInteractive(cfg *Config) error {
 }
 
 func cmdSetup(cfg *Config) error {
-	checkGum()
+	if err := checkGum(); err != nil {
+		return err
+	}
 	titleHeader()
 	sectionHeader(glyphGear, "Setup")
 
@@ -770,16 +774,17 @@ func cmdStatus(cfg *Config) error {
 	statusKV(glyphKey, "Client ID", cfg.ClientID)
 
 	sectionHeader(glyphServer, "Runner Pools")
-	ld, err := cfg.currentRunning("linux")
-	if err != nil {
-		log.Warn("runner list incomplete", "error", err)
+	showPool := func(mode, label, icon string) {
+		running, err := cfg.currentRunning(mode)
+		if err != nil {
+			statusKV(icon, label, "unknown")
+			log.Warn("runner list incomplete", "error", err)
+			return
+		}
+		statusPool(label, running, icon)
 	}
-	md, err := cfg.currentRunning("macos")
-	if err != nil {
-		log.Warn("runner list incomplete", "error", err)
-	}
-	statusPool("Docker (linux)", ld, glyphDocker)
-	statusPool("macOS", md, glyphMac)
+	showPool("linux", "Docker (linux)", glyphDocker)
+	showPool("macos", "macOS", glyphMac)
 	supState, _ := supervisorState(time.Now())
 	statusKV(glyphBolt, "Supervisor", supState)
 	refState, refOK := refreshFreshness(time.Now())

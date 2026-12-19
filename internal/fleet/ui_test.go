@@ -29,6 +29,29 @@ func TestRunWithSpinnerFallback(t *testing.T) {
 	}
 }
 
+func TestPromptsRejectRedirectedInput(t *testing.T) {
+	input, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	defer writer.Close()
+	prev := os.Stdin
+	os.Stdin = input
+	defer func() { os.Stdin = prev }()
+	t.Setenv("PATH", t.TempDir())
+	for _, prompt := range []func() error{
+		func() error { _, err := promptChoose("count", []string{"1"}, 0); return err },
+		func() error { _, err := promptText("org", "", "", false); return err },
+		func() error { return cmdInteractive(&Config{Org: "example"}) },
+		func() error { return cmdSetup(&Config{}) },
+	} {
+		if err := prompt(); err == nil || !strings.Contains(err.Error(), "interactive terminal") {
+			t.Fatalf("expected terminal error, got %v", err)
+		}
+	}
+}
+
 func TestCountOptions(t *testing.T) {
 	cases := []struct {
 		max  int

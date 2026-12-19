@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -28,20 +29,46 @@ func (c *Config) composeServices(letters []string) []string {
 
 // --- registry state ---------------------------------------------------------
 
-// probeRegistered reports whether a single runner letter is currently up. The
-// error is non-nil only when the status query timed out, so the answer is
-// unknown rather than "not running"; callers that act on absence must abort.
+// A loaded service without a PID may be restarting. Never provision a
+// duplicate on the strength of an incomplete or ambiguous launchctl result.
+func launchAgentRunning(list, name string) (bool, error) {
+	lines := strings.Split(strings.TrimSpace(list), "\n")
+	if strings.Join(strings.Fields(lines[0]), " ") != "PID Status Label" {
+		return false, fmt.Errorf("unexpected launchctl list header")
+	}
+	for _, line := range lines[1:] {
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			return false, fmt.Errorf("incomplete launchctl list row")
+		}
+		if strings.Join(fields[2:], " ") != name {
+			continue
+		}
+		pid, err := strconv.Atoi(fields[0])
+		if err != nil || pid <= 0 {
+			return false, fmt.Errorf("%s is loaded without a running PID", name)
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+// probeRegistered returns an error when the state is unknown. Callers
+// that act on absence must abort in that case.
 func (c *Config) probeRegistered(mode, letter string) (bool, error) {
 	if mode == "macos" {
 		name := "actions.runner." + c.Org + ".mac-" + letter
 		if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", name+".plist")); err != nil {
+			if !os.IsNotExist(err) {
+				return false, err
+			}
 			return false, nil
 		}
 		out, err := runTimed(queryTimeout, "", false, "launchctl", "list")
 		if err != nil {
 			return false, err
 		}
-		return strings.Contains(string(out), name), nil
+		return launchAgentRunning(string(out), name)
 	}
 	name := "github-runner-mbp-" + letter
 	if c.ContainerContract != "" {
