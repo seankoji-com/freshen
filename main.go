@@ -17,6 +17,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/seankoji-com/freshen/internal/fleet"
 	"github.com/seankoji-com/freshen/pkg/config"
 	"github.com/seankoji-com/freshen/pkg/git"
 	"github.com/seankoji-com/freshen/pkg/tui"
@@ -166,6 +167,10 @@ func validatePrerequisites(versionFlag, needsGitHub bool) {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "fleet" {
+		fleet.Main(os.Args[2:])
+		return
+	}
 	var (
 		dirFlag            string
 		orgFlag            string
@@ -195,6 +200,10 @@ func main() {
 		defaultOwner = value
 	}
 
+	flag.Usage = func() {
+		_, _ = fmt.Fprintln(flag.CommandLine.Output(), "Usage: freshen [flags] or freshen fleet --help (local runner pools)")
+		flag.PrintDefaults()
+	}
 	flag.StringVar(&dirFlag, "dir", defaultReposDir, "Target directory containing repository subfolders")
 	flag.StringVar(&ownerFlag, "owner", defaultOwner, "Optional GitHub user or organization")
 	flag.StringVar(&orgFlag, "org", "", "Deprecated alias for --owner")

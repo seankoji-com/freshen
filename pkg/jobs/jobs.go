@@ -530,7 +530,7 @@ func FetchOrgRunners(org string) ([]*RunnerItem, error) {
 		var tags []string
 		platform := r.OS
 		for _, lbl := range r.Labels {
-			tags = append(tags, lbl.Name)
+			tags = append(tags, SanitizeTerminal(lbl.Name))
 			if lbl.Name == "ARM64" || lbl.Name == "X64" || lbl.Name == "x86_64" {
 				platform = fmt.Sprintf("%s/%s", r.OS, lbl.Name)
 			}
@@ -539,7 +539,7 @@ func FetchOrgRunners(org string) ([]*RunnerItem, error) {
 		item := &RunnerItem{
 			ID:            fmt.Sprintf("runner-%d", r.ID),
 			Name:          SanitizeTerminal(r.Name),
-			Platform:      platform,
+			Platform:      SanitizeTerminal(platform),
 			Status:        st,
 			CurrentJobID:  "-",
 			CurrentJob:    "-",

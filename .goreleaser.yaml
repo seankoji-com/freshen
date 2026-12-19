@@ -21,15 +21,21 @@ brews:
   - repository:
       owner: seankoji-com
       name: homebrew-tap
+      branch: "formula/freshen-{{ .Version }}"
+      pull_request:
+        enabled: true
+        base:
+          branch: main
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     # The tap keeps formulae under Formula/; without this GoReleaser writes
     # freshen.rb at the tap root and leaves Formula/freshen.rb untouched.
     directory: Formula
     homepage: https://github.com/seankoji-com/freshen
-    description: TUI for refreshing sibling Git repositories
+    description: Manage Git repositories and self-hosted GitHub Actions runners
     license: Apache-2.0
     # Do not overwrite the stable formula when tagging a prerelease (v1.0.0-rc1).
     skip_upload: auto
     # main.Version is stamped from the tag; `-v` prints "freshen v<version>".
     test: |
       assert_match "freshen v#{version}", shell_output("#{bin}/freshen -v")
+      assert_match "freshen fleet status", shell_output("#{bin}/freshen fleet --help")

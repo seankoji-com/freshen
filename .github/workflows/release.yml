@@ -26,17 +26,17 @@ jobs:
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
         run: |
           if [ -z "$HOMEBREW_TAP_GITHUB_TOKEN" ]; then
-            echo "::error::HOMEBREW_TAP_GITHUB_TOKEN is not set. Add a repository or organization secret with contents:write on seankoji-com/homebrew-tap, then re-run this workflow."
+            echo "::error::HOMEBREW_TAP_GITHUB_TOKEN is not set. Add a repository or organization secret with contents:write and pull_requests:write on seankoji-com/homebrew-tap, then re-run this workflow."
             exit 1
           fi
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with: {distribution: goreleaser, version: v2.18.2}
+        with: {distribution: goreleaser, version: v2.18.2, args: release}
         env:
           # Publishes the GitHub release in this repository.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # GITHUB_TOKEN cannot write to another repository, so the formula
-          # push to seankoji-com/homebrew-tap needs its own token with
-          # contents:write on that repo (see .goreleaser.yaml brews.repository).
+          # branch and PR in seankoji-com/homebrew-tap need a token with
+          # contents:write and pull_requests:write (see .goreleaser.yaml brews.repository).
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
       # Winget manifests are generated from the release's own checksums.txt and
       # attached to the release; submit that file to microsoft/winget-pkgs.
