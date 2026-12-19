@@ -148,6 +148,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	var spinnerCmd tea.Cmd
+	if _, ok := msg.(spinner.TickMsg); ok && m.ActiveFocus == FocusRunners && !m.reduceMotion {
+		m.pulse = (m.pulse + 1) % 24
+	}
 	m.Spinner, spinnerCmd = m.Spinner.Update(msg)
 	cmds = append(cmds, spinnerCmd)
 	if _, tick := msg.(spinner.TickMsg); tick && m.detailVisible() && m.detailLoading() {
@@ -277,6 +280,7 @@ func (m *Model) handleLoadedRunnersMsg(msg loadedRunnersMsg) {
 		m.RunnerFetchFailed = false
 		m.RunnerPermissionDenied = false
 		m.LastRunnersRefresh = time.Now()
+		m.dockerTargets, m.macTargets = msg.docker, msg.mac
 		m.noteFetchSuccess(fetchSourceRunners)
 		// Always update runners, even if empty
 		merged := jobs.MergeRunners(msg.runners, m.Runners, m.JobQueue)
@@ -320,7 +324,7 @@ func (m *Model) handleLoadedJobQueueMsg(msg loadedJobQueueMsg) tea.Cmd {
 		var cmd tea.Cmd
 		if len(msg.queue) > 0 {
 			m.processJobQueueUpdate(msg.queue, msg.history)
-			if len(m.Runners) == 0 || m.RunnerPermissionDenied {
+			if (len(m.Runners) == 0 && m.LastRunnersRefresh.IsZero()) || m.RunnerPermissionDenied {
 				m.Runners = extractRunnersFromJobQueue(msg.queue, m.Runners)
 			}
 			cmd = m.triggerLogFetchForSelectedJob()
@@ -334,7 +338,7 @@ func (m *Model) handleLoadedJobQueueMsg(msg loadedJobQueueMsg) tea.Cmd {
 	m.LastActionsRefresh = time.Now()
 	m.noteFetchSuccess(fetchSourceJobQueue)
 	m.processJobQueueUpdate(msg.queue, msg.history)
-	if len(m.Runners) == 0 || m.RunnerPermissionDenied {
+	if (len(m.Runners) == 0 && m.LastRunnersRefresh.IsZero()) || m.RunnerPermissionDenied {
 		m.Runners = extractRunnersFromJobQueue(msg.queue, m.Runners)
 	}
 	cmd := m.triggerLogFetchForSelectedJob()

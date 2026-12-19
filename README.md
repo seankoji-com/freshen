@@ -1,6 +1,6 @@
 # freshen 🍃
 
-**freshen** is an interactive TUI for managing sibling Git repositories. Connect an optional GitHub user or organization to discover repositories and monitor GitHub Actions.
+**freshen** brings local Git repositories, GitHub Actions jobs and self-hosted runners into one terminal. Use `freshen fleet` to manage Docker and native macOS runners on your Mac.
 
 ![Freshen Overview showing repository health, work in flight and what needs attention](docs/images/freshen.webp)
 
@@ -9,6 +9,16 @@
 > **Contributing?** See [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites, build/test commands, and the CI-critical `scripts/` directory.
 
 ---
+
+## Why is my job waiting?
+
+![Runner dashboard showing a missing Docker slot and queued ARM64 work in a demo organization](docs/images/runners.png)
+
+Start `freshen -owner YOUR_ORG` and press **3**. Each cell represents a runner. A pulsing bar means busy, a low bar means idle and × means offline. If this Mac has a matching Fleety configuration, the Docker and macOS counts compare online registrations with the saved targets. **Check** names a slot to inspect with `freshen fleet status`.
+
+Press **v** on Runners to select the oldest queued self-hosted job. Press **Enter** to compare requested labels with the runners GitHub reports. An idle match can still be blocked by runner group access or workflow rules. Set `FRESHEN_REDUCE_MOTION=1` to freeze the activity bars.
+
+**Moving from Fleety?** The standalone plugin is deprecated. [Migrate your runner pools and LaunchAgents](docs/fleet.md) without resetting counts or signing in again.
 
 ## 🌟 Key Features
 
@@ -134,7 +144,7 @@ repository failures are labelled. Fleet access failures show observed
 assignments with unknown availability. The organisation poll starts at 20
 seconds and slows with workspace size to budget API requests. Runner polling
 pauses on screens that do not show runners and refreshes when you return to
-Overview or Runners. Selected running-job logs refresh with the runner tick
+Overview, Runners or the job queue. Selected running-job logs refresh with the runner tick
 using one API request, never more than one at a time; GitHub may provide only
 step status while logs are unavailable, and an empty log is reported as empty.
 
@@ -190,12 +200,11 @@ Release binaries are published for macOS, Linux, and Windows with `checksums.txt
 
 To publish a release, push a version tag such as `v1.0.0`. The release workflow
 builds the supported OS and architecture combinations, uploads archives and
-checksums to GitHub Releases, and updates the configured Homebrew tap when the
-repository token has write access to that tap. Configure a dedicated
-`HOMEBREW_TAP_GITHUB_TOKEN` repository secret with write access to
-`seankoji-com/homebrew-tap`; the default `GITHUB_TOKEN` cannot write to that
-separate repository. The Homebrew formula is written to
-`Formula/freshen.rb` in the tap. The workflow also generates
+checksums to GitHub Releases, and opens a pull request for
+`Formula/freshen.rb` in `seankoji-com/homebrew-tap` for stable versions.
+Configure `HOMEBREW_TAP_GITHUB_TOKEN` with Contents and Pull requests write
+access limited to that tap. The tap updates when the formula PR passes its
+checks and merges into `main`. The workflow also generates
 `SeanKoji.Freshen.yaml` from the release's `checksums.txt`
 (`scripts/winget-manifest.sh`) and attaches it to the release. Winget
 publication is a separate upstream submission: validate that file with

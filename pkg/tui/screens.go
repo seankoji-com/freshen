@@ -422,7 +422,10 @@ func (m Model) entries() []screenEntry {
 		}
 	case FocusRunners:
 		for i, r := range m.getMatchingRunners() {
-			current := "no assigned job reported"
+			current := ""
+			if r.Status == jobs.RunnerRunning {
+				current = "assignment unknown"
+			}
 			if j := findJobForRunner(r, m.JobQueue); j != nil && j.Status == jobs.JobRunning {
 				current = "running " + j.Name
 				if j.Duration != "" && j.Duration != "-" {
@@ -430,7 +433,10 @@ func (m Model) entries() []screenEntry {
 				}
 			}
 			kind, label := runnerKind(r.Status)
-			subtitle := r.Platform + " · " + current
+			subtitle := r.Platform
+			if current != "" {
+				subtitle += " · " + current
+			}
 			if len(r.Tags) > 0 {
 				subtitle += " · labels: " + strings.Join(r.Tags, ", ")
 			}
@@ -474,6 +480,9 @@ func (m Model) entries() []screenEntry {
 				}
 				if !j.CreatedAt.IsZero() && j.Status == jobs.JobQueued {
 					subtitle = "Waiting " + jobs.FormatDuration(time.Since(j.CreatedAt)) + " · " + subtitle
+					if hint := m.matchHint(j); hint != "" {
+						subtitle = hint + " · " + subtitle
+					}
 				}
 				entries = append(entries, screenEntry{key: j.ID, index: i,
 					status: stateBadge(j.Status), item: j.Name, detail: subtitle,
@@ -576,7 +585,7 @@ func (m Model) concernsCoverageWarning() string {
 	return fmt.Sprintf("! %d repositories have unknown counts and are not ranked", unknown)
 }
 func (m Model) listHeaderRows() int {
-	n := 0
+	n := m.fleetRows()
 	if m.concernsCoverageWarning() != "" {
 		n += 2
 	}
@@ -710,6 +719,10 @@ func (m Model) listContent() string {
 func (m Model) listContentWidth(width int) string {
 	es, start, selected := m.visibleEntries()
 	coverageWarning := m.concernsCoverageWarning()
+	var fleetLines []string
+	if m.fleetRows() > 0 {
+		fleetLines = m.fleetStrip(width)
+	}
 	if len(es) == 0 {
 		switch {
 		case m.Search.Value() != "":
@@ -756,14 +769,14 @@ func (m Model) listContentWidth(width int) string {
 		case m.ActiveFocus == FocusRunners && m.RunnerFetchFailed:
 			return "Runner fetch failed. Press r to retry."
 		case m.ActiveFocus == FocusRunners:
-			return "No self-hosted runners are registered for " + m.TargetOrg + ". GitHub-hosted runners are not listed.\nPress r to refresh."
+			return strings.Join(append(fleetLines, "No self-hosted runners are registered for "+m.TargetOrg+". GitHub-hosted runners are not listed.\nPress r to refresh."), "\n")
 		case m.ActiveFocus == FocusRepos:
 			return "No repositories found in " + git.ShortenHomePath(m.TargetDir) + ". Check the workspace path, or press r to refresh."
 		default:
 			return "Nothing to show. Press r to refresh."
 		}
 	}
-	var lines []string
+	lines := fleetLines
 	if coverageWarning != "" {
 		lines = append(lines, th.warning.Render(coverageWarning), "")
 	}
@@ -858,6 +871,9 @@ func (m Model) jobDetailContent() string {
 		fmt.Fprintf(&sb, "Requested labels: %s\n", strings.Join(j.Labels, ", "))
 	}
 	if j.Status == jobs.JobQueued || j.Status == jobs.JobWaiting {
+		if hint := m.matchHint(j); hint != "" {
+			fmt.Fprintf(&sb, "Fleet: %s. Check runner group access and workflow rules.\n", hint)
+		}
 		sb.WriteString("Not started. Dependencies, approvals, concurrency or runner availability may be involved.\n")
 	}
 	if j.Duration != "" {
@@ -923,6 +939,13 @@ func (m Model) runnerDetailContent() string {
 		content += "\nAssigned job: " + j.Name + "\n" + m.jobURL(j)
 	} else {
 		content += "\nNo active job assignment reported."
+	}
+	if m.fleetKnown() && !m.JobQueueFetchFailed {
+		for _, j := range m.JobQueue {
+			if fleetRequest(j) && matchesRequest(r, j) {
+				content += "\nQueued label match: " + j.Name + " · " + j.Repo
+			}
+		}
 	}
 	return content
 }

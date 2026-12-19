@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"os"
 	"regexp"
 	"sync"
 	"time"
@@ -136,8 +137,9 @@ func jobQueueTickCmd(d time.Duration) tea.Cmd {
 }
 
 type loadedRunnersMsg struct {
-	runners []*jobs.RunnerItem
-	err     error
+	docker, mac []string
+	runners     []*jobs.RunnerItem
+	err         error
 }
 
 type orgSyncedMsg struct {
@@ -240,11 +242,14 @@ type Model struct {
 	// JobDurationHistory retains historical timing samples, never used as completion progress.
 	JobDurationHistory map[string][]time.Duration
 
-	Spinner     spinner.Model
-	ProgressBar progress.Model
-	Viewport    viewport.Model
-	Width       int
-	Height      int
+	Spinner                   spinner.Model
+	dockerTargets, macTargets []string
+	pulse                     int
+	reduceMotion              bool
+	ProgressBar               progress.Model
+	Viewport                  viewport.Model
+	Width                     int
+	Height                    int
 
 	// ctx is cancelled on quit (via key or OS signal) to abort in-flight git
 	// operations instead of letting them keep running after the UI exits.
@@ -296,6 +301,7 @@ func NewModel(targetDir, targetOrg string, concurrency int, ctx context.Context,
 		IsJobQueueLoading: targetOrg != "",
 		IsRunnersLoading:  targetOrg != "",
 		Spinner:           s,
+		reduceMotion:      os.Getenv("FRESHEN_REDUCE_MOTION") != "",
 		ProgressBar:       th.newProgress(),
 		Viewport:          vp,
 		ctx:               ctx,

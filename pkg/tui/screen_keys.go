@@ -106,9 +106,15 @@ func (m *Model) screenKey(msg tea.KeyMsg) tea.Cmd {
 		}
 		m.Viewport.GotoTop()
 		return m.loadRepoDetail()
+	case key.Matches(msg, k.FleetQueue):
+		j, _ := m.oldestFleetRequest()
+		m.QueueView = true
+		m.ScreenCursor[FocusJobs] = j.ID
+		return m.changeScreen(FocusJobs)
 	case key.Matches(msg, k.ToggleQueue):
 		m.QueueView = !m.QueueView
 		m.Search.SetValue("")
+		return m.resumeRunnerPolling()
 	case key.Matches(msg, k.CycleRuns):
 		m.ActionsFilter = (m.ActionsFilter + 1) % 3
 		m.moveSelection(0)

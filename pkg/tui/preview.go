@@ -250,6 +250,9 @@ func (m Model) jobPreview(e screenEntry) []string {
 		}
 		j := m.JobQueue[e.index]
 		lines := []string{th.strong.Render(j.Name) + "  " + stateBadge(j.Status)}
+		if hint := m.matchHint(j); hint != "" {
+			lines = append(lines, th.status(kindQueued, hint))
+		}
 		if j.Run != nil {
 			lines = append(lines, th.dim.Render(j.Run.Repo+" / "+j.Run.Workflow+" · "+j.Run.Branch))
 		}
@@ -311,6 +314,21 @@ func (m Model) runnerPreview(e screenEntry) []string {
 		lines = append(lines, "", th.tileLabel.Render("Assigned job"), "  "+th.glyph(jobKind(j.Status))+" "+j.Name)
 	} else {
 		lines = append(lines, "", th.dim.Render("No active job assignment."))
+	}
+	if m.fleetKnown() && !m.JobQueueFetchFailed {
+		shown := 0
+		for _, j := range m.JobQueue {
+			if fleetRequest(j) && matchesRequest(r, j) {
+				if shown == 0 {
+					lines = append(lines, "", th.tileLabel.Render("Queued label matches"))
+				}
+				lines = append(lines, "  "+th.glyph(kindQueued)+" "+j.Name)
+				shown++
+				if shown == 3 {
+					break
+				}
+			}
+		}
 	}
 	return lines
 }
