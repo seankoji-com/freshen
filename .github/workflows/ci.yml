@@ -62,6 +62,14 @@ jobs:
           BUILD_PRIMARY: ${{ steps.objects.outputs.cache-primary-key }}
           BUILD_MATCHED: ${{ steps.objects.outputs.cache-matched-key }}
           BUILD_HIT: ${{ steps.objects.outputs.cache-hit }}
+      # The embedded Linux runner hook uses GNU timeout, including --kill-after.
+      - name: Provide GNU timeout for checkout repair tests
+        if: runner.os == 'macOS'
+        run: |
+          brew list --versions coreutils >/dev/null || brew install coreutils
+          gnubin="$(brew --prefix coreutils)/libexec/gnubin"
+          "$gnubin/timeout" --kill-after=1s 5s true
+          echo "$gnubin" >> "$GITHUB_PATH"
       - run: go vet ./...
       - run: go test -race "-coverprofile=coverage.out" ./...
       # Coverage reporting starts advisory so converter outages cannot freeze merges.
@@ -217,7 +225,7 @@ jobs:
           if [ "$rc" -eq 0 ]; then exit 0; fi
           if [ "$rc" -eq 2 ] \
             && grep -q 'uses deprecated properties' check.log \
-            && ! grep 'DEPRECATED:' check.log | grep -qv -E 'DEPRECATED: +brews '; then
+            && ! grep 'DEPRECATED:' check.log | grep -v -E 'DEPRECATED: +brews ' >/dev/null; then
             echo "::warning::only the known 'brews' deprecation remains"
             exit 0
           fi
