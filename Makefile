@@ -1,9 +1,9 @@
 .PHONY: build test vet lint lint-shadow install coverage clean
 
-# Pinned via `go run` (not PATH or a curl|sh installer) so `make lint`, CI, and
-# `make lint-shadow` all resolve the exact same golangci-lint binary through
-# the Go module proxy's checksum-verified fetch — no local install step, no
-# version drift between a developer's machine and CI.
+# Pinned via `go run` (not PATH or a curl|sh installer) so `make lint` and
+# `make lint-shadow` resolve the exact same golangci-lint binary on every
+# machine through the Go module proxy's checksum-verified fetch — no local
+# install step. CI does not run lint.
 GOLANGCI_LINT_VERSION := v2.13.2
 GOLANGCI_LINT := go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 

@@ -13,7 +13,7 @@ Before you start, ensure you have:
 - **git** — for version control
 - **GitHub CLI (`gh`)** — [install from github.com/cli/cli](https://cli.github.com)
   - Authenticate with your GitHub account: `gh auth login`
-- **golangci-lint** — no separate install needed. `make lint`/`make lint-shadow` resolve it via `go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@<version>` (the version is pinned once, in the `Makefile`'s `GOLANGCI_LINT_VERSION` variable) — the same command CI runs, so there's no local-vs-CI drift to manage.
+- **golangci-lint** — no separate install needed. `make lint`/`make lint-shadow` resolve it via `go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@<version>` (the version is pinned once, in the `Makefile`'s `GOLANGCI_LINT_VERSION` variable), so every machine runs the same version. CI does not run lint; run it locally when you want it.
 
 Verify prerequisites:
 ```bash
@@ -47,7 +47,7 @@ make vet
 # (the version printed by `make lint`'s own output) and commit the result.
 make lint
 
-# Run govet/shadow alone (also enforced by make lint and CI).
+# Run govet/shadow alone (also part of make lint).
 make lint-shadow
 
 # Run tests with coverage report
@@ -118,7 +118,7 @@ docs: update README installation instructions
 2. Open a PR using the GitHub CLI or web interface.
 3. Add a clear description of what the change does and why.
 4. Link any related issues: `Closes #123`
-5. Ensure CI checks pass (tests, vet, formatting).
+5. Ensure CI checks pass: vet and tests on Linux, a release build for every shipped platform, and CodeQL. CI runs no tests on macOS or Windows, so run `go test ./...` there when you change platform-specific code.
 
 Example:
 ```bash
