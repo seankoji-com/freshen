@@ -22,6 +22,19 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -race ./...
+  # pkg/git decides what freshen deletes and compares paths, which differ on
+  # Windows. -v shows in the log which tests ran and which skipped.
+  test-windows:
+    timeout-minutes: 5
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          # No run on main saves a Windows cache, and pkg/git needs no modules.
+          cache: false
+      - run: go test -v ./pkg/git
   # Surfaces .goreleaser.yaml errors and release-layout regressions on the PR,
   # not when a tag is pushed. Keep `version` in step with release.yml.
   # The snapshot build is also the Windows and macOS compile check: it builds

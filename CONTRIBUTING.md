@@ -118,7 +118,7 @@ docs: update README installation instructions
 2. Open a PR using the GitHub CLI or web interface.
 3. Add a clear description of what the change does and why.
 4. Link any related issues: `Closes #123`
-5. Ensure CI checks pass: vet and tests on Linux, a release build for every shipped platform, and CodeQL. CI runs no tests on macOS or Windows, so run `go test ./...` there when you change platform-specific code.
+5. Ensure CI checks pass: vet and tests on Linux, `pkg/git` tests on Windows, a release build for every shipped platform, and CodeQL. CI runs no tests on macOS and only `pkg/git` on Windows, so run `go test ./...` there when you change platform-specific code.
 
 Example:
 ```bash
