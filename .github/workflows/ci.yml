@@ -250,5 +250,9 @@ jobs:
           # RelativeFilePath in the winget manifest assumes the exe is at the archive root.
           unzip -Z1 "dist/freshen_${version}_windows_amd64.zip" | grep -Fx freshen.exe
           unzip -Z1 "dist/freshen_${version}_windows_arm64.zip" | grep -Fx freshen.exe
-          scripts/winget-manifest.sh "v${version}" dist/checksums.txt dist/SeanKoji.Freshen.yaml
+          # GoReleaser must make the manifest itself and list it as a release
+          # asset ("Signature" is uploaded with the archives, before publishing).
           cat dist/SeanKoji.Freshen.yaml
+          jq -e 'any(.[]; .name == "SeanKoji.Freshen.yaml" and .type == "Signature")' dist/artifacts.json
+          scripts/winget-manifest.sh "v${version}" dist/checksums.txt | cmp - dist/SeanKoji.Freshen.yaml
+          (cd dist && sha256sum --check checksums.txt)

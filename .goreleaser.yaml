@@ -17,6 +17,17 @@ archives:
         formats: [zip]
 checksum:
   name_template: checksums.txt
+# Not a signature: this is GoReleaser's only hook between writing checksums.txt
+# and creating the release. It renders the winget manifest from checksums.txt,
+# and GoReleaser uploads the result with the archives while the release is
+# still a draft. The repository's releases are immutable once published, so
+# nothing can be attached afterwards. A failure here publishes nothing.
+signs:
+  - id: winget
+    artifacts: checksum
+    cmd: scripts/winget-manifest.sh
+    args: ["v{{ .Version }}", "${artifact}", "${signature}"]
+    signature: SeanKoji.Freshen.yaml
 brews:
   - repository:
       owner: seankoji-com

@@ -206,7 +206,8 @@ Configure `HOMEBREW_TAP_GITHUB_TOKEN` with Contents and Pull requests write
 access limited to that tap. The tap updates when the formula PR passes its
 checks and merges into `main`. The workflow also generates
 `SeanKoji.Freshen.yaml` from the release's `checksums.txt`
-(`scripts/winget-manifest.sh`) and attaches it to the release. Winget
+(`scripts/winget-manifest.sh`) and uploads it with the archives before the
+release is published, because published releases are immutable. Winget
 publication is a separate upstream submission: validate that file with
 `winget validate`, then open the corresponding pull request in
 `microsoft/winget-pkgs`. To render one by hand for any release:
