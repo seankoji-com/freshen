@@ -684,6 +684,9 @@ func PruneBranchesAndWorktrees(ctx context.Context, item *RepoItem) (PruneResult
 	if err := checkUnfinished(item.Path); err != nil {
 		return result, err
 	}
+	if err := requireCheckout(ctx, item); err != nil {
+		return result, err
+	}
 	defaultBranch, err := ResolveDefaultBranch(ctx, item.Path)
 	if err != nil {
 		return result, err
@@ -1009,6 +1012,20 @@ func readIsGitRepo(ctx context.Context, path string) (bool, error) {
 		return false, fmt.Errorf("git does not treat %s as the root of a working tree although it has a .git entry", path)
 	}
 	return true, nil
+}
+
+// requireCheckout refuses an action whose directory is no longer known to be a
+// checkout's root: git run there could change an enclosing checkout.
+func requireCheckout(ctx context.Context, item *RepoItem) error {
+	isRepo, err := readIsGitRepo(ctx, item.Path)
+	if err != nil {
+		return fmt.Errorf("could not tell whether %s is a git checkout; nothing was changed: %w", item.Path, err)
+	}
+	if !isRepo {
+		item.CheckoutUnknown = true
+		return fmt.Errorf("%s is not the root of its own git checkout; nothing was changed", item.Path)
+	}
+	return nil
 }
 
 // statPath is the filesystem probe statBounded runs; tests swap it to block.
@@ -2126,6 +2143,10 @@ func SwitchBranch(ctx context.Context, item *RepoItem, targetBranch string) erro
 	if err := checkUnfinished(item.Path); err != nil {
 		return err
 	}
+	if err := requireCheckout(ctx, item); err != nil {
+		item.Logs = append(item.Logs, fmt.Sprintf("󰅙 Failed to switch to branch '%s': %v", targetBranch, err))
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, checkoutTimeout)
 	defer cancel()
 	if _, err := runner.Run(ctx, "git", "-C", item.Path, "checkout", targetBranch); err != nil {
@@ -2149,6 +2170,9 @@ func CommitPushPRAndSwitchDefault(ctx context.Context, item *RepoItem) error {
 		return fmt.Errorf("repository is required")
 	}
 	if err := checkUnfinished(item.Path); err != nil {
+		return err
+	}
+	if err := requireCheckout(ctx, item); err != nil {
 		return err
 	}
 	defaultBranch, err := ResolveDefaultBranch(ctx, item.Path)

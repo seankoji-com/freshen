@@ -452,7 +452,8 @@ func TestUnreapableCheckoutHoldsThePath(t *testing.T) {
 	})
 
 	item := &RepoItem{Name: "work", Path: f.work, CurrentBranch: "main", DefaultBranch: "main"}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	// Long enough for the checkout check to finish and the checkout to start.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	returned := make(chan error, 1)
 	go func() { returned <- SwitchBranch(ctx, item, "feature") }()

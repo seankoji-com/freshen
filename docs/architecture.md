@@ -112,7 +112,8 @@ an ordinary directory inside another checkout; any other git or filesystem
 failure (permissions, ownership, corruption, a hang), or a `.git` entry git
 skips in favour of an enclosing checkout, is an error with its diagnostic.
 A sync repeats the check before it acts and clones only where nothing exists,
-so it never changes an enclosing checkout. An existing directory that is not a
+so it never changes an enclosing checkout. Switch, push and prune start with
+the same check and refuse if it fails. An existing directory that is not a
 checkout ends as `ERROR` / "Not a checkout", and the TUI offers it no branch
 actions (`CheckoutUnknown`). A sync treats its preflight reads (checkout,
 current branch, default branch, unfinished merge, dirty state) as required: if

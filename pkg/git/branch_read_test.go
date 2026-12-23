@@ -364,11 +364,22 @@ func TestSwitchBranchIsBounded(t *testing.T) {
 	t.Cleanup(func() { checkoutTimeout = original })
 	checkoutTimeout = 200 * time.Millisecond
 
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	for name, ctx := range map[string]context.Context{"deadline": context.Background(), "quit": cancelled} {
+	for _, name := range []string{"deadline", "quit"} {
 		t.Run(name, func(t *testing.T) {
-			item := &RepoItem{Name: "work", Path: t.TempDir(), CurrentBranch: "feature"}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			originalRunner := runner
+			t.Cleanup(func() { runner = originalRunner })
+			runner = &contextFakeRunner{fn: func(runCtx context.Context, command string, args []string) ([]byte, error) {
+				if isRootQuery(args) {
+					return atRoot, nil
+				}
+				if name == "quit" {
+					cancel()
+				}
+				return originalRunner.Run(runCtx, command, args...)
+			}}
+			item := &RepoItem{Name: "work", Path: fakeCheckout(t), CurrentBranch: "feature"}
 			returned := make(chan error, 1)
 			go func() { returned <- SwitchBranch(ctx, item, "main") }()
 			var err error

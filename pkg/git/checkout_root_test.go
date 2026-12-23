@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,4 +117,55 @@ func TestSyncNeverTouchesEnclosingCheckout(t *testing.T) {
 			}
 		})
 	}
+}
+
+// checkActionRefused runs action on a checkout that was replaced after
+// discovery, by an ordinary directory and by one whose .git git cannot use.
+// The parent is on a feature branch with local edits and a stale branch, so a
+// switch, push or prune that reached it would show.
+func checkActionRefused(t *testing.T, action func(context.Context, *RepoItem) error) {
+	t.Helper()
+	for _, brokenGit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("broken .git=%v", brokenGit), func(t *testing.T) {
+			w := gittest.NewWorkspace(t)
+			withFakeGHDefaultBranch(t, func(string) (string, error) { return "main", nil })
+			gittest.Git(t, w.Parent, "branch", "stale")
+			gittest.Git(t, w.Parent, "checkout", "-b", "feature")
+			w.ReplaceNested(t)
+			if brokenGit {
+				if err := os.Mkdir(filepath.Join(w.Nested, ".git"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := w.ParentState(t)
+
+			item := &RepoItem{Name: "nested", Path: w.Nested, CurrentBranch: "feature", OriginalBranch: "feature", DefaultBranch: "main"}
+			err := action(context.Background(), item)
+
+			if after := w.ParentState(t); after != before {
+				t.Errorf("the action changed the enclosing checkout\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+			if err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+				t.Errorf("action returned %v, want a refusal", err)
+			}
+			if !brokenGit && !item.CheckoutUnknown {
+				t.Error("branch actions stay available on a directory that is not a checkout")
+			}
+		})
+	}
+}
+
+func TestSwitchNeverTouchesEnclosingCheckout(t *testing.T) {
+	checkActionRefused(t, func(ctx context.Context, item *RepoItem) error { return SwitchBranch(ctx, item, "main") })
+}
+
+func TestPushNeverTouchesEnclosingCheckout(t *testing.T) {
+	checkActionRefused(t, CommitPushPRAndSwitchDefault)
+}
+
+func TestPruneNeverTouchesEnclosingCheckout(t *testing.T) {
+	checkActionRefused(t, func(ctx context.Context, item *RepoItem) error {
+		_, err := PruneBranchesAndWorktrees(ctx, item)
+		return err
+	})
 }
