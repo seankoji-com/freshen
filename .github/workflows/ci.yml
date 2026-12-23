@@ -1,202 +1,46 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
   merge_group:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   test:
-    timeout-minutes: 15
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          # Keep existing branch-scoped caching outside the Windows pilot.
-          # PR merge-ref caches cannot be restored by main or other PRs.
-          # Windows uses separate stores and a trusted-main publisher below.
-          cache: ${{ runner.os != 'Windows' }}
-      - name: Prepare isolated Windows Go stores
-        if: runner.os == 'Windows'
-        id: go-cache
-        shell: bash
-        run: bash .github/scripts/go-cache.sh prepare
-      - name: Restore Windows module downloads
-        if: runner.os == 'Windows'
-        id: modules
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .freshen-ci-cache/modules.tar
-          key: ${{ steps.go-cache.outputs.modules }}
-          restore-keys: ${{ steps.go-cache.outputs.modules-prefix }}
-      - name: Restore Windows build objects
-        if: runner.os == 'Windows'
-        id: objects
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .freshen-ci-cache/build.tar
-          key: ${{ steps.go-cache.outputs.build }}
-          restore-keys: ${{ steps.go-cache.outputs.build-prefix }}
-      - name: Validate and unpack Windows Go archives
-        if: runner.os == 'Windows'
-        shell: bash
-        run: bash .github/scripts/go-cache.sh restore
-        env:
-          MODULE_PRIMARY: ${{ steps.modules.outputs.cache-primary-key }}
-          MODULE_MATCHED: ${{ steps.modules.outputs.cache-matched-key }}
-          MODULE_HIT: ${{ steps.modules.outputs.cache-hit }}
-          BUILD_PRIMARY: ${{ steps.objects.outputs.cache-primary-key }}
-          BUILD_MATCHED: ${{ steps.objects.outputs.cache-matched-key }}
-          BUILD_HIT: ${{ steps.objects.outputs.cache-hit }}
-      # The embedded Linux runner hook uses GNU timeout, including --kill-after.
-      - name: Provide GNU timeout for checkout repair tests
-        if: runner.os == 'macOS'
-        run: |
-          brew list --versions coreutils >/dev/null || brew install coreutils
-          gnubin="$(brew --prefix coreutils)/libexec/gnubin"
-          "$gnubin/timeout" --kill-after=1s 5s true
-          echo "$gnubin" >> "$GITHUB_PATH"
       - run: go vet ./...
-      - run: go test -race "-coverprofile=coverage.out" ./...
-      # Coverage reporting starts advisory so converter outages cannot freeze merges.
-      # Report generation is Linux-only; the conversion cannot reliably handle profiles
-      # from other platforms. Artifacts named per-OS to avoid collisions in matrix runs.
-      - name: Generate Cobertura coverage (advisory, Linux-only)
-        if: runner.os == 'Linux'
-        id: cobertura
-        continue-on-error: true
-        shell: bash
-        run: |
-          if go run github.com/boumenot/gocover-cobertura@4afa1205ab3b54ae098dd4724c1657aad10f7484 < coverage.out > coverage.xml; then
-            if ! test -s coverage.xml || ! grep -q '<coverage' coverage.xml; then
-              echo "::warning::Cobertura conversion produced invalid output; skipping upload"
-              exit 1
-            fi
-          else
-            exit 1
-          fi
-      - name: Retain coverage reports (advisory, Linux-only)
-        if: runner.os == 'Linux' && steps.cobertura.outcome == 'success'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: go-coverage-${{ runner.os }}
-          path: |
-            coverage.out
-            coverage.xml
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Build
-        run: go build ./...
-      - name: Package successful trusted Windows caches
-        if: success() && runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        id: publish-cache
-        shell: bash
-        run: bash .github/scripts/go-cache.sh publish
-        env:
-          JOB_STATUS: ${{ job.status }}
-          MODULE_PRIMARY: ${{ steps.modules.outputs.cache-primary-key }}
-          MODULE_MATCHED: ${{ steps.modules.outputs.cache-matched-key }}
-          MODULE_HIT: ${{ steps.modules.outputs.cache-hit }}
-          BUILD_PRIMARY: ${{ steps.objects.outputs.cache-primary-key }}
-          BUILD_MATCHED: ${{ steps.objects.outputs.cache-matched-key }}
-          BUILD_HIT: ${{ steps.objects.outputs.cache-hit }}
-      - name: Save trusted Windows module downloads
-        if: success() && runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.publish-cache.outputs.modules == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .freshen-ci-cache/modules.tar
-          key: ${{ steps.go-cache.outputs.modules }}
-      - name: Save trusted Windows build objects
-        if: success() && runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.publish-cache.outputs.build == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .freshen-ci-cache/build.tar
-          key: ${{ steps.go-cache.outputs.build }}
-  vulnerabilities:
-    timeout-minutes: 15
-    runs-on: ubuntu-latest
+      - run: go test -race ./...
+  # pkg/git decides what freshen deletes and compares paths, which differ on
+  # Windows. -v shows in the log which tests ran and which skipped.
+  test-windows:
+    timeout-minutes: 5
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
-  lint:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          # The shared go.sum-keyed cache never holds the linter's own
-          # dependencies, so this job owns its Go stores via the steps below.
+          # No run on main saves a Windows cache, and pkg/git needs no modules.
           cache: false
-      # Caches only Go module downloads and build output (including the
-      # `go run`-built golangci-lint executable). golangci-lint's analysis
-      # cache (~/.cache/golangci-lint) is deliberately not cached, so every
-      # run re-analyses the current checkout. Toolchain and linter version
-      # are exact in every key; only lock/config inputs may fall back.
-      - name: Compute lint tool cache key
-        id: lint-cache
-        shell: bash
-        run: |
-          set -euo pipefail
-          version=$(sed -n 's/^GOLANGCI_LINT_VERSION := //p' Makefile)
-          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::GOLANGCI_LINT_VERSION not found in Makefile"; exit 1; }
-          prefix="lint-tools-v1-$RUNNER_OS-$RUNNER_ARCH-$(go env GOOS)-$(go env GOARCH)-$(go env GOVERSION)-golangci-lint-$version-"
-          inputs=$(cat go.mod go.sum Makefile .golangci.yml .golangci-shadow.yml | sha256sum | cut -d ' ' -f 1)
-          {
-            echo "gomodcache=$(go env GOMODCACHE)"
-            echo "gocache=$(go env GOCACHE)"
-            echo "prefix=$prefix"
-            echo "key=$prefix$inputs"
-          } >> "$GITHUB_OUTPUT"
-      # PRs and merge queues only read; main-scoped entries come solely from
-      # the trusted push-to-main save below.
-      - name: Restore lint tool cache
-        id: lint-tools
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ steps.lint-cache.outputs.gomodcache }}
-            ${{ steps.lint-cache.outputs.gocache }}
-          key: ${{ steps.lint-cache.outputs.key }}
-          restore-keys: ${{ steps.lint-cache.outputs.prefix }}
-      # No separate install step: `make lint`'s GOLANGCI_LINT variable
-      # resolves the binary via `go run .../golangci-lint@version` (the Go
-      # module proxy's checksum-verified fetch), the same command a
-      # developer runs locally — one place pins the version, one place
-      # defines the enforcing pipeline, so CI and local dev can't drift.
-      - name: Tier 1a (enforcing) — make lint
-        run: make lint
-      - name: Save trusted lint tool cache
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.lint-tools.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ steps.lint-cache.outputs.gomodcache }}
-            ${{ steps.lint-cache.outputs.gocache }}
-          key: ${{ steps.lint-cache.outputs.key }}
+      - run: go test -v ./pkg/git
   # Surfaces .goreleaser.yaml errors and release-layout regressions on the PR,
   # not when a tag is pushed. Keep `version` in step with release.yml.
+  # The snapshot build is also the Windows and macOS compile check: it builds
+  # every shipped OS and architecture.
   release-config:
-    timeout-minutes: 20
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

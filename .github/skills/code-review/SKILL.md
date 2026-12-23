@@ -39,9 +39,9 @@ repo's closed-PR history, not generic Go advice.
 - `.github/workflows/*.yml` — synced from `seankoji-com/.github` (5 of the
   last 20 PRs were exactly this sync); local review gets overwritten on the
   next sync.
-- Formatting already enforced by `make lint` (golangci-lint/gofmt/goimports),
-  and `go.mod`/`go.sum` bumps already covered by Dependabot auto-merge.
+- Formatting (`make lint` checks it locally; CI does not), and `go.mod`/`go.sum`
+  bumps already covered by Dependabot auto-merge.
 
 ## Comment style
 - One comment per real issue, not one per file it repeats in.
-- Skip restating what CI or lint already flags.
+- Skip restating what CI already flags.
