@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/seankoji-com/freshen/internal/gittest"
 	"github.com/seankoji-com/freshen/pkg/config"
 	"github.com/seankoji-com/freshen/pkg/git"
 )
@@ -148,6 +149,48 @@ func TestRunNonInteractiveSkipsArchivedRepos(t *testing.T) {
 			}
 			if !slices.Equal(f.deleted, wantDeleted) {
 				t.Errorf("deleted %v, want %v", f.deleted, wantDeleted)
+			}
+		})
+	}
+}
+
+// In a workspace that is itself a checkout, batch mode syncs only the nested
+// checkout. Its ordinary directories, and a checkout replaced by one between
+// the loop's check and the sync, never lead to a change in the parent.
+func TestBatchNeverSyncsEnclosingCheckout(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaced=%v", replaced), func(t *testing.T) {
+			w := gittest.NewWorkspace(t)
+			stubBatch(t, nil, nil)
+			var synced []string
+			before := w.ParentState(t)
+			isGitRepo = func(path string) bool {
+				ok := git.IsGitRepo(path)
+				if ok && replaced {
+					w.ReplaceNested(t)
+					before = w.ParentState(t)
+				}
+				return ok
+			}
+			syncRepository = func(ctx context.Context, item *git.RepoItem, emit git.SyncProgress, safeOnly bool) {
+				synced = append(synced, item.Name)
+				git.SyncRepository(ctx, item, emit, safeOnly)
+			}
+
+			out := captureStdout(t, func() { runNonInteractive(t.Context(), w.Parent, "", false) })
+
+			if after := w.ParentState(t); after != before {
+				t.Errorf("batch sync changed the enclosing checkout\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+			if !slices.Equal(synced, []string{"nested"}) {
+				t.Errorf("synced %v, want only [nested]", synced)
+			}
+			want := "Result: Updated (main)"
+			if replaced {
+				want = "Result: Not a checkout ()"
+			}
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q:\n%s", want, out)
 			}
 		})
 	}

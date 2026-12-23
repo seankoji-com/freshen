@@ -122,6 +122,9 @@ func hasArgs(want ...string) func([]string) bool {
 // placeholder value the sync could act on.
 func TestPreflightReadsBoundThemselves(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for name, read := range map[string]func() error{
 		"checkout":       func() error { _, err := readIsGitRepo(context.Background(), dir); return err },
 		"current branch": func() error { _, err := readCurrentBranch(context.Background(), dir); return err },
@@ -144,23 +147,19 @@ func TestPreflightReadsBoundThemselves(t *testing.T) {
 	}
 }
 
-// A missing path is not a checkout and needs no git; a directory git rejects
-// is not one either; a hung check is an error, which IsGitRepo reports as not
-// a checkout.
+// A missing path or a directory with no .git entry is not a checkout and needs
+// no git; a hung check is an error, which IsGitRepo reports as not a checkout.
 func TestReadIsGitRepoTellsMissingFromFailed(t *testing.T) {
 	original := runner
 	t.Cleanup(func() { runner = original })
 	runner = &contextFakeRunner{fn: func(context.Context, string, []string) ([]byte, error) {
-		t.Fatal("git ran for a missing path")
+		t.Error("git ran for a path that cannot be a checkout")
 		return nil, nil
 	}}
 	if ok, err := readIsGitRepo(context.Background(), filepath.Join(t.TempDir(), "absent")); ok || err != nil {
 		t.Fatalf("missing path: %v, %v", ok, err)
 	}
 
-	runner = &contextFakeRunner{fn: func(context.Context, string, []string) ([]byte, error) {
-		return nil, errors.New("exit status 128: fatal: not a git repository")
-	}}
 	if ok, err := readIsGitRepo(context.Background(), t.TempDir()); ok || err != nil {
 		t.Fatalf("plain directory: %v, %v", ok, err)
 	}
@@ -186,11 +185,10 @@ func TestReadIsGitRepoTellsMissingFromFailed(t *testing.T) {
 
 	shortBranchReads(t)
 	runnerBlocksOn(t, false, func([]string) bool { return true })
-	dir := t.TempDir()
-	if _, err := readIsGitRepo(context.Background(), dir); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := readIsGitRepo(context.Background(), checkout); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("hung check returned %v", err)
 	}
-	if IsGitRepo(dir) {
+	if IsGitRepo(checkout) {
 		t.Fatal("IsGitRepo reported a hung check as a checkout")
 	}
 }
@@ -366,11 +364,22 @@ func TestSwitchBranchIsBounded(t *testing.T) {
 	t.Cleanup(func() { checkoutTimeout = original })
 	checkoutTimeout = 200 * time.Millisecond
 
-	cancelled, cancel := context.WithCancel(context.Background())
-	cancel()
-	for name, ctx := range map[string]context.Context{"deadline": context.Background(), "quit": cancelled} {
+	for _, name := range []string{"deadline", "quit"} {
 		t.Run(name, func(t *testing.T) {
-			item := &RepoItem{Name: "work", Path: t.TempDir(), CurrentBranch: "feature"}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			originalRunner := runner
+			t.Cleanup(func() { runner = originalRunner })
+			runner = &contextFakeRunner{fn: func(runCtx context.Context, command string, args []string) ([]byte, error) {
+				if isRootQuery(args) {
+					return atRoot, nil
+				}
+				if name == "quit" {
+					cancel()
+				}
+				return originalRunner.Run(runCtx, command, args...)
+			}}
+			item := &RepoItem{Name: "work", Path: fakeCheckout(t), CurrentBranch: "feature"}
 			returned := make(chan error, 1)
 			go func() { returned <- SwitchBranch(ctx, item, "main") }()
 			var err error

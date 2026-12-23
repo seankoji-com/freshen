@@ -631,11 +631,28 @@ func TestResolveDefaultBranchHonoursCallerDeadline(t *testing.T) {
 	}
 }
 
+// fakeCheckout is a directory that passes the checkout check when the fake
+// runner answers isRootQuery with atRoot.
+func fakeCheckout(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+var (
+	isRootQuery = hasArgs("rev-parse", "--is-inside-work-tree", "--show-prefix")
+	atRoot      = []byte("true\n\n")
+)
+
 func TestPruneRejectsDefaultBranchMismatchBeforeMutation(t *testing.T) {
-	const path = "/repo"
+	path := fakeCheckout(t)
 	withFakeGHDefaultBranch(t, func(string) (string, error) { return "main", nil })
 	withScriptedRunner(t, map[string]cmdResponse{
-		cmdKey("git", []string{"-C", path, "show-ref", "--verify", "--quiet", "refs/heads/main"}): {},
+		cmdKey("git", []string{"-C", path, "rev-parse", "--is-inside-work-tree", "--show-prefix"}): {out: atRoot},
+		cmdKey("git", []string{"-C", path, "show-ref", "--verify", "--quiet", "refs/heads/main"}):  {},
 	})
 	item := &RepoItem{Name: "repo", Path: path, DefaultBranch: "master", CurrentBranch: "feature"}
 
@@ -948,16 +965,19 @@ func TestPruneKeepsCleanBranchWithLocalOnlyCommits(t *testing.T) {
 func TestDestructiveActionsRejectUnverifiedDefaultBeforeMutation(t *testing.T) {
 	withFakeGHDefaultBranch(t, func(string) (string, error) { return "HEAD", nil })
 	withFakeRunner(t, func(name string, args []string) ([]byte, error) {
+		if isRootQuery(args) {
+			return atRoot, nil
+		}
 		t.Fatalf("unverified default branch reached git mutation: %s", cmdKey(name, args))
 		return nil, nil
 	})
 
-	item := &RepoItem{Name: "repo", Path: "/repo", OriginalBranch: "feature", DefaultBranch: "HEAD"}
-	if _, err := PruneBranchesAndWorktrees(context.Background(), item); err == nil {
-		t.Fatal("prune accepted an unverified default branch")
+	item := &RepoItem{Name: "repo", Path: fakeCheckout(t), OriginalBranch: "feature", DefaultBranch: "HEAD"}
+	if _, err := PruneBranchesAndWorktrees(context.Background(), item); err == nil || !strings.Contains(err.Error(), "invalid default branch") {
+		t.Fatalf("prune with an unverified default branch: %v", err)
 	}
-	if err := CommitPushPRAndSwitchDefault(context.Background(), item); err == nil {
-		t.Fatal("push accepted an unverified default branch")
+	if err := CommitPushPRAndSwitchDefault(context.Background(), item); err == nil || !strings.Contains(err.Error(), "invalid default branch") {
+		t.Fatalf("push with an unverified default branch: %v", err)
 	}
 	if len(item.Logs) != 0 {
 		t.Fatalf("rejected operations mutated logs: %v", item.Logs)
@@ -967,11 +987,14 @@ func TestDestructiveActionsRejectUnverifiedDefaultBeforeMutation(t *testing.T) {
 func TestCommitPushRejectsDefaultBranchDriftBeforeMutation(t *testing.T) {
 	withFakeGHDefaultBranch(t, func(string) (string, error) { return "main", nil })
 	withFakeRunner(t, func(name string, args []string) ([]byte, error) {
+		if isRootQuery(args) {
+			return atRoot, nil
+		}
 		t.Fatalf("default-branch drift reached mutation: %s", cmdKey(name, args))
 		return nil, nil
 	})
 
-	item := &RepoItem{Name: "repo", Path: "/repo", OriginalBranch: "feature", DefaultBranch: "master"}
+	item := &RepoItem{Name: "repo", Path: fakeCheckout(t), OriginalBranch: "feature", DefaultBranch: "master"}
 	err := CommitPushPRAndSwitchDefault(context.Background(), item)
 	if err == nil || !strings.Contains(err.Error(), `changed from "master" to "main"`) {
 		t.Fatalf("push drift error = %v", err)
