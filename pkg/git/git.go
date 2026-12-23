@@ -360,8 +360,9 @@ type RepoItem struct {
 	URL           string
 	IsArchived    bool
 	IsNew         bool
-	// CheckoutUnknown marks a repository whose checkout a refresh could not
-	// probe and had no earlier record of: it may or may not be cloned.
+	// CheckoutUnknown marks a repository whose path is not known to hold its
+	// checkout: a refresh could not probe it and had no earlier record of it,
+	// or something other than a checkout's root is there.
 	CheckoutUnknown    bool
 	CurrentBranch      string
 	OriginalBranch     string
@@ -961,20 +962,22 @@ func FetchExistingPRURL(ctx context.Context, repoPath, branch string) string {
 	return strings.TrimSpace(out.String())
 }
 
-// IsGitRepo checks if a directory is a valid git working tree. A read that
-// fails or passes branchReadTimeout counts as not a working tree.
+// IsGitRepo checks if a directory is the root of its own git working tree. A
+// read that fails or passes branchReadTimeout counts as not a checkout.
 func IsGitRepo(path string) bool {
 	ok, err := readIsGitRepo(context.Background(), path)
 	return ok && err == nil
 }
 
-// readIsGitRepo reports whether path is a git working tree, with the path
-// probe and git sharing one branchReadTimeout deadline. Only two answers mean
-// "not a checkout": the path does not exist, or git rejects a directory that
-// has no .git entry. Anything else git or the filesystem fails on, including
-// permission, ownership and corruption errors, a hung git or a hung
-// filesystem, is returned as an error with its diagnostic, so a sync never
-// clones over a checkout it could not read.
+// readIsGitRepo reports whether path is the root of its own git working tree,
+// with the path probes and git sharing one branchReadTimeout deadline. Only a
+// missing path or a directory with no .git entry means "not a checkout". The
+// latter may still be inside one, where git would answer for the enclosing
+// checkout and a sync would change that instead. Linked worktrees and
+// submodules are roots: their .git entry is a file. Anything else git or the
+// filesystem fails on, including permission, ownership and corruption errors,
+// a hung git or a hung filesystem, is returned as an error with its
+// diagnostic, so a sync never acts on a checkout it could not read.
 func readIsGitRepo(ctx context.Context, path string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -986,22 +989,26 @@ func readIsGitRepo(ctx context.Context, path string) (bool, error) {
 	} else if err != nil {
 		return false, err
 	}
-	out, gitErr := runner.Run(ctx, "git", "-C", path, "rev-parse", "--is-inside-work-tree")
-	if gitErr == nil && strings.TrimSpace(string(out)) == "true" {
-		return true, nil
-	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, ctxErr
-	}
 	if _, err := statBounded(ctx, filepath.Join(path, ".git")); errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	} else if err != nil {
 		return false, err
 	}
-	if gitErr == nil {
-		gitErr = fmt.Errorf("git does not treat %s as a working tree although it has a .git entry", path)
+	// Git skips a .git directory it cannot use and answers for an enclosing
+	// checkout instead. --show-prefix is then the way down from that root to
+	// path; at a root it is empty. Unlike --show-toplevel it needs no
+	// comparison between two spellings of one path.
+	out, err := runner.Run(ctx, "git", "-C", path, "rev-parse", "--is-inside-work-tree", "--show-prefix")
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return false, ctxErr
+		}
+		return false, err
 	}
-	return false, gitErr
+	if strings.TrimRight(string(out), "\r\n") != "true" {
+		return false, fmt.Errorf("git does not treat %s as the root of a working tree although it has a .git entry", path)
+	}
+	return true, nil
 }
 
 // statPath is the filesystem probe statBounded runs; tests swap it to block.
@@ -1221,11 +1228,6 @@ func changeBounded(ctx, beforeStart context.Context, path, what string, change f
 	}
 }
 
-func IsGitRepoContext(ctx context.Context, path string) bool {
-	_, err := runner.Run(ctx, "git", "-C", path, "rev-parse", "--is-inside-work-tree")
-	return err == nil
-}
-
 // GetOriginalBranch gets current checked out branch name or HEAD commit short hash.
 // It returns "HEAD" when the read fails, including at branchReadTimeout.
 func GetOriginalBranch(ctx context.Context, path string) string {
@@ -1333,8 +1335,8 @@ func githubRepoTarget(remote string) (string, error) {
 
 // LocalCheckout is what a refresh reads from one checkout.
 type LocalCheckout struct {
-	// IsRepo is false only when the path is confirmed not to be a checkout:
-	// it does not exist, or git rejects a directory without a .git entry.
+	// IsRepo is false only when the path is confirmed not to be a checkout's
+	// root: it does not exist, or it is a directory without a .git entry.
 	IsRepo        bool
 	CurrentBranch string // "" when it could not be read
 	DefaultBranch string // "" when it could not be read; local tiers only
@@ -1613,7 +1615,15 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 		return
 	}
 	s := &syncSession{item: item, emit: emit}
+	// Set when item.Path is not known to be a checkout. Git run there could
+	// answer for an enclosing one, whose divergence is not this item's.
+	notCheckout := false
 	defer func() {
+		if notCheckout {
+			item.HasUpstream, item.Ahead, item.Behind = false, 0, 0
+			s.publish()
+			return
+		}
 		// The sync's own deadline is cancelled by a later defer, so this final
 		// read gets its own bounded context.
 		readCtx, cancel := context.WithTimeout(context.Background(), branchReadTimeout)
@@ -1635,8 +1645,23 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 	}
 	isRepo, readErr := readIsGitRepo(ctx, item.Path)
 	if readErr != nil {
+		notCheckout = true
 		s.finish(StatusError, "Read Err", "󰅙 Could not tell whether '%s' is a git checkout (%s); nothing was changed.", item.Path, readFailure(readErr))
 		return
+	}
+	if !isRepo {
+		// Clone only where nothing exists. A directory that is not a checkout
+		// may belong to an enclosing one, which a clone would write into.
+		if _, statErr := statWithin(ctx, item.Path); statErr == nil {
+			notCheckout = true
+			item.CheckoutUnknown = true
+			s.finish(StatusError, "Not a checkout", "󰅙 '%s' exists but is not the root of its own git checkout; nothing was changed. To clone there, move or remove it and sync again.", item.Path)
+			return
+		} else if !errors.Is(statErr, fs.ErrNotExist) {
+			notCheckout = true
+			s.finish(StatusError, "Read Err", "󰅙 Could not tell whether '%s' exists (%s); nothing was changed.", item.Path, readFailure(statErr))
+			return
+		}
 	}
 	item.CheckoutUnknown = false
 	if !isRepo {

@@ -105,10 +105,16 @@ and dirty checks and `GetRepoBranchDetails`. The checkout check's filesystem
 probe (`statBounded`) returns at that deadline even if the filesystem never
 answers; a probe that outlives it stays registered by path, and later checks
 of that path wait on it rather than start another, so a hung mount holds at
-most one goroutine per path. The check reports "not a checkout" only for a
-missing path or a directory with no `.git` entry that git rejects; any other
-git or filesystem failure (permissions, ownership, corruption, a hang) is an
-error carrying git's diagnostic. A sync treats its preflight reads (checkout,
+most one goroutine per path. Only the root of a working tree is a checkout,
+including a linked worktree's or submodule's root. The check reports "not a
+checkout" for a missing path or a directory with no `.git` entry, which may be
+an ordinary directory inside another checkout; any other git or filesystem
+failure (permissions, ownership, corruption, a hang), or a `.git` entry git
+skips in favour of an enclosing checkout, is an error with its diagnostic.
+A sync repeats the check before it acts and clones only where nothing exists,
+so it never changes an enclosing checkout. An existing directory that is not a
+checkout ends as `ERROR` / "Not a checkout", and the TUI offers it no branch
+actions (`CheckoutUnknown`). A sync treats its preflight reads (checkout,
 current branch, default branch, unfinished merge, dirty state) as required: if
 one fails or times out, the sync ends with status `ERROR` / "Read Err" and the
 reason before any clone, checkout, stash or pull, instead of acting on a

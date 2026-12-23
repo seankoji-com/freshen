@@ -366,8 +366,11 @@ func (m Model) loadOrgReposCmd(autoSync bool, generation uint64, previous []*git
 				URL:           ghRepo.URL,
 				IsArchived:    ghRepo.IsArchived,
 				IsNew:         !localExists,
-				Status:        git.StatusPending,
-				Logs:          make([]string, 0),
+				// Something other than a checkout is there. Branch actions run
+				// in it could reach an enclosing checkout, so none is offered.
+				CheckoutUnknown: localExists && !checkout.IsRepo,
+				Status:          git.StatusPending,
+				Logs:            make([]string, 0),
 			}
 
 			if checkout.IsRepo {
