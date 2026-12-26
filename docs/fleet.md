@@ -30,7 +30,13 @@ Registered names follow `<host>-<os>-<name>`. Containers, volumes, runner direct
 
 A runner registered under its slot name still counts as that slot. A Docker runner takes the new name when its container exits and is replaced. A native runner is long-lived and keeps its old name until you tear it down and provision it again.
 
-Once a new name is registered, do not run Fleety or an older Freshen against the pool. It does not recognize that name, so it can recreate a busy container or delete an offline registration. To roll back, first scale the pool to `0 0` with this version, then install the old one.
+After upgrading, restart the supervisor. The running process is still the old binary and keeps registering old names. The scheduled refresh picks up the new binary on its next run.
+
+```sh
+launchctl kickstart -k "gui/$(id -u)/com.fleety.supervise"
+```
+
+Once a new name is registered, an older Freshen or Fleety does not recognize it as the slot's runner. It can recreate or tear down a busy container. To roll back, wait until no runner is busy, install the old version and restart the supervisor. Do not change counts or `IMAGE` with the old version until every runner is registered under its old name again. Remove any offline `mbp-linux-*` rows left in GitHub.
 
 ## Workspace repair before each job
 
