@@ -82,6 +82,7 @@ func TestCheckoutRepairPreservesCheckoutAfterSparseDisable(t *testing.T) {
 		// What every actions/checkout run does; creates config.worktree.
 		{"disable", [][]string{{"sparse-checkout", "disable"}}},
 		{"promisor-false", [][]string{{"sparse-checkout", "disable"}, {"config", "remote.origin.promisor", "false"}}},
+		{"promisor-off", [][]string{{"sparse-checkout", "disable"}, {"config", "remote.origin.promisor", "Off"}}},
 		// Leaves info/sparse-checkout behind with every file present.
 		{"sparse-then-disable", [][]string{{"sparse-checkout", "set", "--no-cone", "/keep"}, {"sparse-checkout", "disable"}}},
 	} {

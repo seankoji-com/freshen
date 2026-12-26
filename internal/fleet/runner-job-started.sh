@@ -97,15 +97,21 @@ settings="$("${git_ws[@]}" config --local --get-regexp '^(remote\..*\.(promisor|
 status=$?
 case "$status" in
   0)
-    while read -r key value; do
-      [[ "$key" == *.promisor && "$value" == false ]] || partial=1
+    while read -r key _; do
+      # Let Git read the boolean: "off", "no" and "0" also mean false.
+      if [[ "$key" == *.promisor ]]; then
+        [[ "$("${git_ws[@]}" config --local --type=bool --get "$key" 2>/dev/null)" == false ]] && continue
+      fi
+      partial=1
     done <<<"$settings"
     ;;
   1) ;;
   *) warn "partial clone check failed or timed out (status $status)" ;;
 esac
 # Promisor packs outlive the settings if a job removes the remote.
-compgen -G "$workspace/.git/objects/pack/*.promisor" >/dev/null && partial=1
+for pack in "$workspace"/.git/objects/pack/*.promisor; do
+  [[ -e "$pack" ]] && partial=1
+done
 (( partial )) && add_reason "partial clone"
 
 # "S" marks a tracked file that was left out of the working tree.
