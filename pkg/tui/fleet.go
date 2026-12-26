@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/seankoji-com/freshen/internal/fleet"
 	"github.com/seankoji-com/freshen/pkg/jobs"
 )
 
@@ -140,7 +141,7 @@ func (m Model) fleetStrip(width int) []string {
 		}
 		up := 0
 		for _, name := range pool.targets {
-			if online[name] {
+			if online[name] || online[fleet.LegacyName(name)] {
 				up++
 			} else {
 				missing = append(missing, name)

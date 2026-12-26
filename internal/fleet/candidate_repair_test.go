@@ -52,7 +52,7 @@ func TestCandidateConflictNeverDeletesRunningListenerRegistration(t *testing.T) 
 			if strings.HasSuffix(r.URL.Path, "/42") {
 				state, _ := os.ReadFile(filepath.Join(states, "beta"))
 				calls, _ := os.ReadFile(orbLog)
-				if string(state) != "exited" || !strings.Contains(string(calls), "recover --config /etc/gha-budget/host.json --runner "+beta) {
+				if string(state) != "exited" || !strings.Contains(string(calls), "recover --config /etc/gha-budget/host.json --runner "+c.slotName("linux", "beta")) {
 					t.Errorf("deleted live entry before stop/recover: state=%s broker=%s", state, calls)
 				}
 				deleted = true

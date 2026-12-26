@@ -4,6 +4,7 @@ package fleet
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -33,7 +34,11 @@ func TestLaunchAgentRunning(t *testing.T) {
 	}
 }
 
-func TestProvisionMacOSConfigEnvironment(t *testing.T) {
+func TestProvisionMacOSConfigEnvironment(t *testing.T) { testProvisionMacOS(t, false) }
+
+func TestProvisionMacOSLeavesABusyOldNameAlone(t *testing.T) { testProvisionMacOS(t, true) }
+
+func testProvisionMacOS(t *testing.T, oldBusy bool) {
 	useTempConfig(t)
 	home := filepath.Join(t.TempDir(), "home with spaces")
 	t.Setenv("HOME", home)
@@ -55,12 +60,18 @@ func TestProvisionMacOSConfigEnvironment(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cache, "actions-runner-osx-arm64-1.0.tar.gz"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	var deleted []string
 	round5HTTP(t, func(r *http.Request) (int, string) {
 		switch r.URL.Path {
 		case "/repos/actions/runner/releases/latest":
 			return 200, fmt.Sprintf(`{"tag_name":"v1.0","body":"<!-- BEGIN SHA osx-arm64 -->%x<!-- END SHA osx-arm64 -->"}`, sha256.Sum256(data))
 		case "/orgs/acme/actions/runners/registration-token":
 			return 201, `{"token":"fixture"}`
+		case "/orgs/acme/actions/runners":
+			return 200, fmt.Sprintf(`{"total_count":1,"runners":[{"id":5,"name":"mac-alpha","status":"offline","busy":%t}]}`, oldBusy)
+		case "/orgs/acme/actions/runners/5":
+			deleted = append(deleted, r.Method)
+			return 204, ""
 		default:
 			t.Errorf("unexpected request: %s", r.URL.Path)
 			return 500, `{}`
@@ -76,6 +87,7 @@ printf '%s\n' "$@" > config-args
 docker > docker-output
 `,
 		filepath.Join(dir, "svc.sh"): `#!/bin/sh
+SVC_NAME="actions.runner.acme.mbp-macos-alpha"
 printf '%s\n' "$1" "$PATH" "$FLEETY_TEST_ENV" >> service-env
 `,
 	} {
@@ -83,7 +95,22 @@ printf '%s\n' "$1" "$PATH" "$FLEETY_TEST_ENV" >> service-env
 			t.Fatal(err)
 		}
 	}
-	if err := c.provisionMacOS([]string{"alpha"}, "fixture"); err != nil {
+	err := c.provisionMacOS([]string{"alpha"}, "fixture")
+	if oldBusy {
+		var busy *busyRunnerError
+		_, configured := os.Stat(filepath.Join(dir, "config-args"))
+		if !errors.As(err, &busy) || !os.IsNotExist(configured) || len(deleted) != 0 {
+			t.Fatalf("busy old-name runner touched: err=%v config=%v deleted=%v", err, configured, deleted)
+		}
+		return
+	}
+	if svc, _ := os.ReadFile(filepath.Join(dir, "svc.sh")); !strings.Contains(string(svc), `SVC_NAME="actions.runner.acme.mac-alpha"`) {
+		t.Errorf("launchd label not kept: %s", svc)
+	}
+	if len(deleted) != 1 || deleted[0] != "DELETE" {
+		t.Errorf("stale old-name entry not removed: %v", deleted)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	wantPath := orbBin + ":/opt/homebrew/bin:/usr/local/bin:" + originalPath
@@ -91,7 +118,7 @@ printf '%s\n' "$1" "$PATH" "$FLEETY_TEST_ENV" >> service-env
 		"config-env":    wantPath + "\npreserved=value\n" + home + "\n",
 		"docker-output": "fixture docker\n",
 		"config-args": strings.Join([]string{"--url", "https://github.com/acme", "--token", "fixture",
-			"--name", "mac-alpha", "--labels", "self-hosted,macOS,ARM64,host-mbp",
+			"--name", "mbp-macos-alpha", "--labels", "self-hosted,macOS,ARM64,host-mbp",
 			"--work", "_work", "--unattended", "--replace", ""}, "\n"),
 		"service-env": "install\n" + originalPath + "\npreserved=value\nstart\n" + originalPath + "\npreserved=value\n",
 	} {

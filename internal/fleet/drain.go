@@ -175,7 +175,7 @@ func (c *Config) splitBusy(mode string, letters []string, runners []ghRunner) (i
 		byName[r.Name] = byName[r.Name] || r.Busy
 	}
 	for _, l := range letters {
-		if byName[c.runnerName(mode, l)] {
+		if slices.ContainsFunc(c.registeredNames(mode, l), func(n string) bool { return byName[n] }) {
 			busy = append(busy, l)
 		} else {
 			idle = append(idle, l)

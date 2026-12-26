@@ -133,7 +133,7 @@ func TestReviewDrainAllowsRefreshAndSuperviseForSurvivingSlots(t *testing.T) {
 			if err := applyCounts(c, 1, 0); err != nil {
 				t.Fatal(err)
 			}
-			if !ranBackground || !reflect.DeepEqual(minted, []string{"mbp-alpha"}) {
+			if !ranBackground || !reflect.DeepEqual(minted, []string{"mbp-linux-alpha"}) {
 				t.Fatalf("replenishment failed or scale used stale inventory: %v %v", ranBackground, minted)
 			}
 			data, err := os.ReadFile(calls)
