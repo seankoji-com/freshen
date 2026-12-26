@@ -465,6 +465,10 @@ func TestRemoveOrgEntriesDeletesNamedAndOrphans(t *testing.T) {
 
 func TestGenerateJITConfig(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			fmt.Fprint(w, `{"total_count":0,"runners":[]}`)
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/orgs/acme/actions/runners/generate-jitconfig" {
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 		}
@@ -480,7 +484,7 @@ func TestGenerateJITConfig(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if body.Name != "mbp-alpha" || body.RunnerGroupID != 1 || body.WorkFolder != sharedWorkRoot("alpha") ||
+		if body.Name != "mbp-linux-alpha" || body.RunnerGroupID != 1 || body.WorkFolder != sharedWorkRoot("alpha") ||
 			!reflect.DeepEqual(body.Labels, []string{"self-hosted", "Linux"}) {
 			t.Errorf("request body = %+v", body)
 		}
@@ -492,7 +496,7 @@ func TestGenerateJITConfig(t *testing.T) {
 
 	c := defaultConfig()
 	c.Org = "acme"
-	got, err := c.generateJITConfig("tok", "mbp-alpha", []string{"self-hosted", "Linux"})
+	got, err := c.generateJITConfig("tok", "alpha", []string{"self-hosted", "Linux"})
 	if err != nil || got != "jit-blob" {
 		t.Fatalf("generateJITConfig = %q, %v", got, err)
 	}
@@ -509,12 +513,12 @@ func TestGenerateJITConfigClearsIdleNameConflict(t *testing.T) {
 			posts++
 			if posts == 1 {
 				w.WriteHeader(http.StatusConflict)
-				fmt.Fprint(w, `{"message":"Already exists - A runner with the name mbp-alpha already exists."}`)
+				fmt.Fprint(w, `{"message":"Already exists - A runner with the name mbp-linux-alpha already exists."}`)
 				return
 			}
 			fmt.Fprint(w, `{"encoded_jit_config":"jit-2"}`)
 		case http.MethodGet:
-			fmt.Fprint(w, `{"total_count":1,"runners":[{"id":77,"name":"mbp-alpha","status":"offline","busy":false}]}`)
+			fmt.Fprint(w, `{"total_count":1,"runners":[{"id":77,"name":"mbp-linux-alpha","status":"offline","busy":false}]}`)
 		case http.MethodDelete:
 			deleted = append(deleted, r.URL.Path)
 			w.WriteHeader(http.StatusNoContent)
@@ -525,7 +529,7 @@ func TestGenerateJITConfigClearsIdleNameConflict(t *testing.T) {
 
 	c := defaultConfig()
 	c.Org = "acme"
-	got, err := c.generateJITConfig("tok", "mbp-alpha", []string{"self-hosted"})
+	got, err := c.generateJITConfig("tok", "alpha", []string{"self-hosted"})
 	if err != nil || got != "jit-2" {
 		t.Fatalf("generateJITConfig = %q, %v", got, err)
 	}
@@ -542,7 +546,7 @@ func TestGenerateJITConfigNeverDeletesBusyRunner(t *testing.T) {
 			w.WriteHeader(http.StatusConflict)
 			fmt.Fprint(w, `{"message":"Already exists"}`)
 		case http.MethodGet:
-			fmt.Fprint(w, `{"total_count":1,"runners":[{"id":77,"name":"mbp-alpha","status":"online","busy":true}]}`)
+			fmt.Fprint(w, `{"total_count":1,"runners":[{"id":77,"name":"mbp-linux-alpha","status":"online","busy":true}]}`)
 		case http.MethodDelete:
 			deletes++
 		}
@@ -552,7 +556,7 @@ func TestGenerateJITConfigNeverDeletesBusyRunner(t *testing.T) {
 
 	c := defaultConfig()
 	c.Org = "acme"
-	_, err := c.generateJITConfig("tok", "mbp-alpha", []string{"self-hosted"})
+	_, err := c.generateJITConfig("tok", "alpha", []string{"self-hosted"})
 	if err == nil || !strings.Contains(err.Error(), "busy") {
 		t.Fatalf("err = %v, want busy conflict", err)
 	}
@@ -572,7 +576,7 @@ func TestGenerateJITConfigRefusesUnknownBusyState(t *testing.T) {
 					w.WriteHeader(http.StatusConflict)
 					fmt.Fprint(w, `{"message":"Already exists"}`)
 				case http.MethodGet:
-					fmt.Fprintf(w, `{"total_count":1,"runners":[{"id":77,"name":"mbp-alpha","status":"offline"%s}]}`, field)
+					fmt.Fprintf(w, `{"total_count":1,"runners":[{"id":77,"name":"mbp-linux-alpha","status":"offline"%s}]}`, field)
 				case http.MethodDelete:
 					deletes++
 				}
@@ -581,8 +585,8 @@ func TestGenerateJITConfigRefusesUnknownBusyState(t *testing.T) {
 			setGitHubBase(t, srv)
 			c := defaultConfig()
 			c.Org = "acme"
-			_, err := c.generateJITConfig("tok", "mbp-alpha", []string{"self-hosted"})
-			if err == nil || posts != 1 || deletes != 0 {
+			_, err := c.generateJITConfig("tok", "alpha", []string{"self-hosted"})
+			if err == nil || posts != 0 || deletes != 0 {
 				t.Fatalf("err=%v posts=%d deletes=%d; unknown state must not delete or retry", err, posts, deletes)
 			}
 		})
@@ -616,10 +620,10 @@ func TestOrgRunnersRejectsUnknownBusyStateOnLaterPage(t *testing.T) {
 
 func TestRunnerName(t *testing.T) {
 	c := defaultConfig()
-	if got := c.runnerName("linux", "alpha"); got != "mbp-alpha" {
+	if got := c.runnerName("linux", "alpha"); got != "mbp-linux-alpha" {
 		t.Errorf("runnerName(linux,alpha) = %q", got)
 	}
-	if got := c.runnerName("macos", "beta"); got != "mac-beta" {
+	if got := c.runnerName("macos", "beta"); got != "mbp-macos-beta" {
 		t.Errorf("runnerName(macos,beta) = %q", got)
 	}
 }

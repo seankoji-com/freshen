@@ -577,7 +577,7 @@ func TestSupervisorReplacesRunnerFromDockerEventStream(t *testing.T) {
 	if ev < 0 || at < ev {
 		t.Fatalf("beta was not recreated after its die event:\n%s", text)
 	}
-	if want := []string{"mbp-beta"}; !reflect.DeepEqual(*minted, want) {
+	if want := []string{"mbp-linux-beta"}; !reflect.DeepEqual(*minted, want) {
 		t.Fatalf("minted=%v want %v", *minted, want)
 	}
 	if strings.Count(text, "--force-recreate") != 1 {

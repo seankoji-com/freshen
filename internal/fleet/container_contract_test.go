@@ -24,7 +24,7 @@ func candidateConfig(t *testing.T) (*Config, *ContainerContract) {
 		Image:                "ghcr.io/seankoji-com/careynas-runner:fixture@sha256:" + strings.Repeat("a", 64),
 		SharedContractSHA256: strings.Repeat("b", 64), Machine: "fixture-vm", Policies: map[string]string{}, Generations: map[string]string{}}
 	for _, l := range c.linuxLetters() {
-		name := c.runnerName("linux", l)
+		name := c.slotName("linux", l)
 		contract.Policies[name] = "/etc/gha-budget/policies/" + name + ".json"
 		contract.Generations[name] = strings.Repeat("c", 64)
 	}
@@ -107,13 +107,13 @@ func TestCandidateComposeUsesExactDaemonPathsAndNoGlobalHookEnv(t *testing.T) {
 	}
 	s := string(b)
 	for _, l := range c.linuxLetters() {
-		root := "/srv/gha/" + c.runnerName("linux", l)
+		root := "/srv/gha/" + c.slotName("linux", l)
 		for _, want := range []string{"working_dir: " + root + "/app", "source: " + root, "target: " + root, "RUNNER_WORKDIR: " + root + "/work", "RUNNER_TOOL_CACHE: " + root + "/toolcache", epochEnvVar(l)} {
 			if !strings.Contains(s, want) {
 				t.Errorf("missing %q", want)
 			}
 		}
-		folder, err := c.workFolder(c.runnerName("linux", l))
+		folder, err := c.workFolder(c.slotName("linux", l))
 		if err != nil || folder != root+"/work" {
 			t.Fatalf("work folder=%q err=%v", folder, err)
 		}
@@ -178,9 +178,9 @@ func TestExplicitCandidateUnknownOrDisabledNeverFallsBack(t *testing.T) {
 			case "digest":
 				contract.Image = "image:latest"
 			case "policy":
-				delete(contract.Policies, c.runnerName("linux", "alpha"))
+				delete(contract.Policies, c.slotName("linux", "alpha"))
 			case "generation":
-				contract.Generations[c.runnerName("linux", "alpha")] = strings.Repeat("0", 64)
+				contract.Generations[c.slotName("linux", "alpha")] = strings.Repeat("0", 64)
 			case "counts":
 				c.LinuxCount = 8
 			case "vm":
@@ -334,7 +334,7 @@ func TestCandidatePreflightRefusalPrecedesJITMint(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := string(callBytes)
-	if !strings.Contains(call, "preflight") || !strings.Contains(call, contract.Policies[c.runnerName("linux", "alpha")]) {
+	if !strings.Contains(call, "preflight") || !strings.Contains(call, contract.Policies[c.slotName("linux", "alpha")]) {
 		t.Fatalf("VM preflight did not receive the exact policy source: %s", call)
 	}
 	if _, err := os.Stat(composePath()); !os.IsNotExist(err) {
@@ -506,7 +506,7 @@ func TestCandidatePausedListenerDefersReplacement(t *testing.T) {
 func TestCandidateRegistrationFailurePreservesAdmittedServicesAndCleansPending(t *testing.T) {
 	c, _ := candidateConfig(t)
 	_, dockerLog, orbLog := admissionFixtures(t, c)
-	t.Setenv("FLEET_FAIL_REGISTER", c.runnerName("linux", "beta"))
+	t.Setenv("FLEET_FAIL_REGISTER", c.slotName("linux", "beta"))
 	_, entries := stubJITWithOrgEntries(t)
 	err := c.provisionLinux([]string{"alpha", "beta"}, "fixture")
 	if err == nil || !strings.Contains(err.Error(), "admit refused") {
@@ -523,7 +523,7 @@ func TestCandidateRegistrationFailurePreservesAdmittedServicesAndCleansPending(t
 	if strings.Contains(string(calls), " up ") || strings.Contains(string(calls), " rm ") || strings.Contains(string(calls), " stop ") {
 		t.Fatalf("caller bypassed broker: %s", calls)
 	}
-	if len(entries()) != 2 || !containsStr(entries(), "mbp-alpha") || !containsStr(entries(), "mbp-omega-2") {
+	if len(entries()) != 2 || !containsStr(entries(), "mbp-linux-alpha") || !containsStr(entries(), "mbp-omega-2") {
 		t.Fatalf("wrong org entries removed: %v", entries())
 	}
 }

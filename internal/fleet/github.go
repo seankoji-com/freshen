@@ -154,16 +154,21 @@ func (c *Config) orgRunners(token string) ([]ghRunner, error) {
 }
 
 // orphanRunners returns this pool's offline, idle org runners whose name is
-// the pool prefix plus a suffix that is not a plain lowercase word — e.g.
-// mbp-alpha-2 or mac-01 left behind by an old provisioner or a random
+// a pool prefix plus a suffix that is not a plain lowercase word — e.g.
+// mbp-linux-alpha-2 or mac-01 left behind by an old provisioner or a random
 // suffix. Fleety only ever names runners <prefix>-<greek letter>, so such an
 // entry is never one of ours that is still live. Online or busy runners are
 // never returned.
 func (c *Config) orphanRunners(mode string, runners []ghRunner) []ghRunner {
-	prefix := c.serverPrefix(mode) + "-"
 	var out []ghRunner
 	for _, r := range runners {
-		suffix, ok := strings.CutPrefix(r.Name, prefix)
+		suffix, ok := strings.CutPrefix(r.Name, c.registeredPrefix(mode)+"-")
+		if !ok {
+			suffix, ok = strings.CutPrefix(r.Name, c.serverPrefix(mode)+"-")
+			// The Linux slot prefix "mbp-" also starts every current name of
+			// both pools; none of those is an orphan of the old scheme.
+			ok = ok && !strings.HasPrefix(suffix, "linux-") && !strings.HasPrefix(suffix, "macos-")
+		}
 		if !ok || suffix == "" || r.Busy || r.Status != "offline" {
 			continue
 		}
@@ -188,8 +193,10 @@ func (c *Config) removeOrgEntries(mode string, letters []string, token string) e
 	}
 	var targets []ghRunner
 	for _, letter := range letters {
-		if r, ok := byName[c.runnerName(mode, letter)]; ok {
-			targets = append(targets, r)
+		for _, name := range c.registeredNames(mode, letter) {
+			if r, ok := byName[name]; ok {
+				targets = append(targets, r)
+			}
 		}
 	}
 	targets = append(targets, c.orphanRunners(mode, runners)...)
@@ -251,10 +258,6 @@ func (c *Config) removeExactOrgEntries(token string, names []string) error {
 		}
 	}
 	return nil
-}
-
-func (c *Config) runnerName(mode, letter string) string {
-	return fmt.Sprintf("%s-%s", c.serverPrefix(mode), letter)
 }
 
 // deleteOrgRunner removes a lingering org-level runner entry by id.
@@ -320,21 +323,28 @@ func (c *Config) mintRemoveToken(token string) (string, error) {
 // defaultRunnerGroupID is the org's built-in "Default" runner group.
 const defaultRunnerGroupID = 1
 
-// generateJITConfig registers a single-use (just-in-time) org runner called
-// name and returns its encoded config. The container runs exactly one job with
+// generateJITConfig registers a single-use (just-in-time) org runner for the
+// Linux slot letter and returns its encoded config. The container runs exactly one job with
 // it and exits; no reusable GitHub credential ever enters the container. A 409
 // means an entry with that name is still registered (an idle container that was
 // killed, or GitHub not yet reaping a finished ephemeral runner): that entry is
 // deleted when idle and the request retried once. A busy entry is left alone.
-func (c *Config) generateJITConfig(token, name string, labels []string) (string, error) {
-	return c.generateJITConfigBeforeDelete(token, name, labels, nil)
+// An entry under the slot's old name raises no 409, so it is checked first:
+// busy refuses the registration (and with it any container recreation), idle
+// is deleted.
+func (c *Config) generateJITConfig(token, letter string, labels []string) (string, error) {
+	return c.generateJITConfigBeforeDelete(token, letter, labels, nil)
 }
 
 // beforeDelete quiesces a candidate before its existing registration is lost.
-func (c *Config) generateJITConfigBeforeDelete(token, name string, labels []string, beforeDelete func() error) (string, error) {
-	workFolder, err := c.workFolder(name)
+func (c *Config) generateJITConfigBeforeDelete(token, letter string, labels []string, beforeDelete func() error) (string, error) {
+	slot, name := c.slotName("linux", letter), c.runnerName("linux", letter)
+	workFolder, err := c.workFolder(slot)
 	if err != nil {
 		return "", err
+	}
+	if err := c.deleteIdleRunnerNamed(token, slot, beforeDelete); err != nil {
+		return "", fmt.Errorf("clearing the old-name entry: %w", err)
 	}
 	url := fmt.Sprintf("%s/orgs/%s/actions/runners/generate-jitconfig", githubAPIBase, c.Org)
 	payload := map[string]any{

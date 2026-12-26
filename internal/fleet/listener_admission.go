@@ -246,7 +246,7 @@ func (c *Config) retireCandidate(contract *ContainerContract, receipts *listener
 	if state, _ := c.containerInfo(letter); state != "" {
 		return errors.New("candidate listener removal is uncertain; preserving its registration")
 	}
-	if err := c.removeExactOrgEntries(token, []string{a.Name}); err != nil {
+	if err := c.removeExactOrgEntries(token, c.registeredNames("linux", letter)); err != nil {
 		return err
 	}
 	a.Phase = "retired"
@@ -255,7 +255,7 @@ func (c *Config) retireCandidate(contract *ContainerContract, receipts *listener
 }
 
 func (c *Config) provisionCandidateListener(contract *ContainerContract, receipts *listenerReceipts, letter, token string) error {
-	name := c.runnerName("linux", letter)
+	name := c.slotName("linux", letter)
 	initialState, id := c.containerInfo(letter)
 	if initialState == stateUnknown || (initialState != "" && initialState != "created" && initialState != "exited" && initialState != "running" && initialState != "paused") {
 		return fmt.Errorf("candidate listener %s has an unknown state: %s", name, initialState)
@@ -330,7 +330,7 @@ func (c *Config) provisionCandidateListener(contract *ContainerContract, receipt
 	}
 	// A same-name conflict can delete only an offline, idle registration while
 	// Docker has proven this slot absent. No running listener is quiesced here.
-	jit, operationErr := c.generateJITConfigBeforeDelete(token, name, c.jitLabels(), func() error {
+	jit, operationErr := c.generateJITConfigBeforeDelete(token, letter, c.jitLabels(), func() error {
 		if state, _ := c.containerInfo(letter); state != "" {
 			return errors.New("candidate appeared before registration conflict cleanup")
 		}
@@ -460,11 +460,11 @@ func (c *Config) teardownCandidateLinux(contract *ContainerContract, letters []s
 		}
 	}
 	for _, letter := range empty {
-		context, err := contract.listenerOperation("listener-context", c.runnerName("linux", letter), "", "", nil)
+		context, err := contract.listenerOperation("listener-context", c.slotName("linux", letter), "", "", nil)
 		if err != nil {
 			return err
 		}
-		if !context.SlotEmpty || context.Protocol != listenerAdmissionProtocol || context.RunnerName != c.runnerName("linux", letter) {
+		if !context.SlotEmpty || context.Protocol != listenerAdmissionProtocol || context.RunnerName != c.slotName("linux", letter) {
 			return errors.New("candidate broker has not proven the unrecorded slot empty")
 		}
 		if a, ok := receipts.Attempts[letter]; ok && (a.DaemonID != context.DaemonID || a.HostBootID != context.HostBootID || a.LaunchSHA256 != context.LaunchSHA256 || a.ContractHash != c.listenerContractHash(contract)) {
@@ -477,7 +477,7 @@ func (c *Config) teardownCandidateLinux(contract *ContainerContract, letters []s
 			continue
 		}
 		if containsStr(empty, letter) {
-			if err := c.removeExactOrgEntries(token, []string{a.Name}); err != nil {
+			if err := c.removeExactOrgEntries(token, c.registeredNames("linux", letter)); err != nil {
 				return err
 			}
 			a.Phase = "retired"

@@ -91,7 +91,7 @@ func (c *Config) containerContract() (*ContainerContract, error) {
 		return nil, fmt.Errorf("candidate policies must name only the exact selected Linux pool")
 	}
 	for _, l := range c.linuxLetters() {
-		name := c.runnerName("linux", l)
+		name := c.slotName("linux", l)
 		if !exactRunnerName.MatchString(name) || contract.Policies[name] != "/etc/gha-budget/policies/"+name+".json" ||
 			!fullSHA256.MatchString(contract.Generations[name]) || contract.Generations[name] == strings.Repeat("0", 64) {
 			return nil, fmt.Errorf("candidate policy identity is incomplete for %s", name)
@@ -177,7 +177,7 @@ func (c *Config) generateCandidateCompose(contract *ContainerContract) (string, 
 	var b strings.Builder
 	b.WriteString("# Explicit opt-in candidate; VM-local binds. No automatic activation.\nservices:\n")
 	for _, l := range c.linuxLetters() {
-		name := c.runnerName("linux", l)
+		name := c.slotName("linux", l)
 		root := "/srv/gha/" + name
 		fmt.Fprintf(&b, `  github-runner-mbp-%s:
     image: %s

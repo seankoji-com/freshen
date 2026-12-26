@@ -16,7 +16,7 @@ func TestTargetsRespectOwnerAndBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, m := Targets("lab")
-	if !slices.Equal(d, []string{"mbp-alpha", "mbp-beta"}) || !slices.Equal(m, []string{"mac-alpha"}) {
+	if !slices.Equal(d, []string{"mbp-linux-alpha", "mbp-linux-beta"}) || !slices.Equal(m, []string{"mbp-macos-alpha"}) {
 		t.Fatal(d, m)
 	}
 	if a, b := Targets("another"); len(a)+len(b) != 0 {

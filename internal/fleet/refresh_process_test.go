@@ -74,7 +74,7 @@ exit 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method {
 				case http.MethodGet:
-					fmt.Fprint(w, `{"total_count":1,"runners":[{"id":77,"name":"mbp-alpha","busy":true}]}`)
+					fmt.Fprint(w, `{"total_count":1,"runners":[{"id":77,"name":"mbp-linux-alpha","busy":true}]}`)
 				case http.MethodPost:
 					var body struct {
 						Name string `json:"name"`
@@ -83,7 +83,7 @@ exit 0
 						t.Error(err)
 						return
 					}
-					if body.Name == "mbp-alpha" {
+					if body.Name == "mbp-linux-alpha" {
 						w.WriteHeader(http.StatusConflict)
 						fmt.Fprint(w, `{"message":"Already exists"}`)
 						return
@@ -98,7 +98,7 @@ exit 0
 			result, err := c.reconcile("linux", 3, "fixture")
 			var busy *busyRunnerError
 			var api *apiError
-			if !errors.As(err, &busy) || busy.name != "mbp-alpha" || !errors.As(err, &api) || api.Status != http.StatusConflict {
+			if !errors.As(err, &busy) || busy.name != "mbp-linux-alpha" || !errors.As(err, &api) || api.Status != http.StatusConflict {
 				t.Fatalf("busy conflict causes lost: %v", err)
 			}
 			if result == nil {
@@ -165,6 +165,10 @@ func stubJIT(t *testing.T, fail ...string) *[]string {
 	t.Helper()
 	var minted []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			fmt.Fprint(w, `{"total_count":0,"runners":[]}`)
+			return
+		}
 		var body struct {
 			Name string `json:"name"`
 		}
@@ -221,7 +225,7 @@ exit 0
 	if err := c.provisionLinux([]string{"alpha", "beta"}, "gho_host_only"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"mbp-alpha", "mbp-beta"}; !reflect.DeepEqual(*minted, want) {
+	if want := []string{"mbp-linux-alpha", "mbp-linux-beta"}; !reflect.DeepEqual(*minted, want) {
 		t.Errorf("minted=%v want=%v", *minted, want)
 	}
 	calls, err := os.ReadFile(capture)
@@ -229,7 +233,7 @@ exit 0
 		t.Fatal(err)
 	}
 	first := strings.SplitN(string(calls), "\n", 2)[0]
-	want := "compose -f " + composePath() + " up -d --force-recreate github-runner-mbp-alpha github-runner-mbp-beta|alpha=jit-mbp-alpha|beta=jit-mbp-beta|token="
+	want := "compose -f " + composePath() + " up -d --force-recreate github-runner-mbp-alpha github-runner-mbp-beta|alpha=jit-mbp-linux-alpha|beta=jit-mbp-linux-beta|token="
 	if first != want {
 		t.Fatalf("compose call=%q\nwant=%q", first, want)
 	}
@@ -243,7 +247,7 @@ exit 0
 
 func TestProvisionSkipsRunnersWhoseJITMintFails(t *testing.T) {
 	useTempConfig(t)
-	stubJIT(t, "mbp-beta")
+	stubJIT(t, "mbp-linux-beta")
 	capture := filepath.Join(t.TempDir(), "calls")
 	t.Setenv("DOCKER_ARGS", capture)
 	stubDocker(t, "printf '%s\\n' \"$*\" >> \"$DOCKER_ARGS\"\nexit 0\n")
@@ -264,7 +268,7 @@ func TestProvisionSkipsRunnersWhoseJITMintFails(t *testing.T) {
 
 func TestProvisionWithNoMintedConfigNeverMutatesDocker(t *testing.T) {
 	useTempConfig(t)
-	stubJIT(t, "mbp-alpha")
+	stubJIT(t, "mbp-linux-alpha")
 	capture := filepath.Join(t.TempDir(), "calls")
 	t.Setenv("DOCKER_ARGS", capture)
 	stubDocker(t, "[ \"$1\" = ps ] && exit 0\nprintf '%s\\n' \"$*\" >> \"$DOCKER_ARGS\"\nexit 0\n")
@@ -529,7 +533,7 @@ exit 0
 		strings.Contains(text, "rm -f github-runner-mbp-beta\n") {
 		t.Errorf("wanted runners were removed:\n%s", text)
 	}
-	if want := []string{"mbp-alpha", "mbp-beta"}; !reflect.DeepEqual(minted, want) {
+	if want := []string{"mbp-linux-alpha", "mbp-linux-beta"}; !reflect.DeepEqual(minted, want) {
 		t.Errorf("minted=%v, want=%v", minted, want)
 	}
 	if got := c.linuxNeedsReplacement([]string{"alpha", "beta"}); len(got) != 0 {
@@ -564,7 +568,7 @@ exit 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method {
 				case http.MethodGet:
-					fmt.Fprint(w, `{"total_count":1,"runners":[{"id":77,"name":"mbp-alpha","busy":true}]}`)
+					fmt.Fprint(w, `{"total_count":1,"runners":[{"id":77,"name":"mbp-linux-alpha","busy":true}]}`)
 				case http.MethodPost:
 					var body struct {
 						Name string `json:"name"`
@@ -573,7 +577,7 @@ exit 0
 						t.Error(err)
 						return
 					}
-					if body.Name == "mbp-alpha" {
+					if body.Name == "mbp-linux-alpha" {
 						w.WriteHeader(http.StatusConflict)
 						fmt.Fprint(w, `{"message":"Already exists"}`)
 					} else {

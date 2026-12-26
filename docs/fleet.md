@@ -5,7 +5,7 @@ The runner engine comes from `seankoji-com/zsh-macos-docker-fleety` at `c776e7b`
 ## Check the host first
 
 1. Run `freshen fleet --help` to check that your binary includes the runner engine. Run `freshen fleet config` and verify the organization, counts and budget.
-2. Run `freshen fleet status` on the Mac. Compare local containers and launchd services with the registrations on screen **3** in `freshen -owner YOUR_ORG`. Freshen reads the local targets only for the matching owner. Docker names start with `mbp-` and native names with `mac-`. Names identify expected slots, not physical hosts.
+2. Run `freshen fleet status` on the Mac. Compare local containers and launchd services with the registrations on screen **3** in `freshen -owner YOUR_ORG`. Freshen reads the local targets only for the matching owner. Docker runners register as `mbp-linux-<name>` and native runners as `mbp-macos-<name>`. Names identify expected slots, not physical hosts.
 3. Replace the command prefix `fleety` with `freshen fleet` in scripts. For a temporary interactive shortcut after unloading the plugin, use `alias fleety='freshen fleet'`. Upgrade Freshen itself in place of the old `fleety build` step.
 
 Keep the same user and XDG directories. Configuration, OAuth session, locks and generated Compose file stay under `$XDG_CONFIG_HOME/zsh-macos-docker-fleety` (normally `~/.config/zsh-macos-docker-fleety`). Keep the session file private. The dashboard uses GitHub CLI credentials separately. Its owner flag does not change the fleet configuration.
@@ -23,6 +23,20 @@ For a new host, install Docker with Compose and Gum for prompts. Run `freshen fl
 | `freshen fleet refresh` | Check once for Docker runners that need replacement |
 
 **Always specify both counts when scaling.** One count sets the native pool to zero. Zero removes runners. Never scale to zero to migrate. Freshen saves the new counts before draining. Busy jobs get 30 minutes per pool by default. Use `--drain-timeout=1h` to extend the wait. On timeout or failed busy lookup, inspect the remaining runners and retry the same counts. The explicit `--force` option can interrupt jobs.
+
+## Runner names
+
+Registered names follow `<host>-<os>-<name>`. Containers, volumes, runner directories, launchd labels, labels and candidate policy keys keep the slot names (`mbp-alpha`, `mac-alpha`).
+
+A runner registered under its slot name still counts as that slot. A Docker runner takes the new name when its container exits and is replaced. A native runner is long-lived and keeps its old name until you tear it down and provision it again.
+
+After upgrading, restart the supervisor. The running process is still the old binary and keeps registering old names. The scheduled refresh picks up the new binary on its next run.
+
+```sh
+launchctl kickstart -k "gui/$(id -u)/com.fleety.supervise"
+```
+
+Once a new name is registered, an older Freshen or Fleety does not recognize it as the slot's runner. It can recreate or tear down a busy container. To roll back, wait until no runner is busy, install the old version and restart the supervisor. Do not change counts or `IMAGE` with the old version until every runner is registered under its old name again. Remove any offline `mbp-linux-*` rows left in GitHub.
 
 ## Workspace repair before each job
 

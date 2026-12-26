@@ -91,6 +91,17 @@ func TestFleetWidePreview(t *testing.T) {
 	}
 }
 
+func TestFleetCountsAnOldNameRegistrationForItsSlot(t *testing.T) {
+	m := smokeFixtureModel()
+	m.ActiveFocus = FocusRunners
+	m.Runners = []*jobs.RunnerItem{{ID: "runner-1", Name: "mbp-alpha", Status: jobs.RunnerIdle}}
+	m.dockerTargets = []string{"mbp-linux-alpha"}
+	screen := stripped(renderAt(m, 112, 24))
+	if !strings.Contains(screen, "Docker 1/1") || strings.Contains(screen, "Check ") {
+		t.Errorf("old-name registration not counted:\n%s", screen)
+	}
+}
+
 func TestFleetJump(t *testing.T) {
 	m := smokeFixtureModel()
 	m.ActiveFocus = FocusRunners

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -57,7 +58,7 @@ func launchAgentRunning(list, name string) (bool, error) {
 // that act on absence must abort in that case.
 func (c *Config) probeRegistered(mode, letter string) (bool, error) {
 	if mode == "macos" {
-		name := "actions.runner." + c.Org + ".mac-" + letter
+		name := c.macOSServiceName(letter)
 		if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", name+".plist")); err != nil {
 			if !os.IsNotExist(err) {
 				return false, err
@@ -526,7 +527,7 @@ func (c *Config) provisionLinux(missing []string, token string) (resultErr error
 	var ready []string
 	failures := map[string]error{}
 	for _, l := range missing {
-		cfg, err := c.generateJITConfig(token, c.runnerName("linux", l), c.jitLabels())
+		cfg, err := c.generateJITConfig(token, l, c.jitLabels())
 		if err != nil {
 			failures[l] = hintOrgAccess(c.Org, err)
 			log.Error("could not mint JIT config", "runner", c.runnerName("linux", l), "error", failures[l])
@@ -652,11 +653,22 @@ func (c *Config) provisionMacOS(missing []string, token string) (resultErr error
 		return hintOrgAccess(c.Org, resultErr)
 	}
 
+	runners, err := c.orgRunners(token)
+	if err != nil {
+		return hintOrgAccess(c.Org, err)
+	}
+	_, busy := c.splitBusy("macos", missing, runners)
+
 	var succeeded int
 	var lastErr error
 	for _, letter := range missing {
 		dir := filepath.Join(c.RunnerBase, "mac-"+letter)
 		infoLine("=== mac-" + letter + " ===")
+		if containsStr(busy, letter) {
+			lastErr = &busyRunnerError{name: "mac-" + letter}
+			log.Warn("slot still has a busy registration; leaving it alone", "letter", letter, "error", lastErr)
+			continue
+		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			log.Error("mkdir", "dir", dir, "error", err)
 			lastErr = err
@@ -670,13 +682,18 @@ func (c *Config) provisionMacOS(missing []string, token string) (resultErr error
 		regCmd := []string{"./config.sh",
 			"--url", "https://github.com/" + c.Org,
 			"--token", regToken,
-			"--name", "mac-" + letter,
+			"--name", c.runnerName("macos", letter),
 			"--labels", c.labels("macos"),
 			"--work", "_work", "--unattended", "--replace"}
 		// config.sh records PATH for the service, including when Fleety was
 		// launched with a minimal launchd environment.
 		if err := runDirEnv(dir, []string{"PATH=" + macOSConfigPath()}, regCmd[0], regCmd[1:]...); err != nil {
 			log.Error("config.sh failed", "letter", letter, "error", err)
+			lastErr = err
+			continue
+		}
+		if err := c.pinMacOSServiceName(dir, letter); err != nil {
+			log.Error("could not keep the launchd label", "letter", letter, "error", err)
 			lastErr = err
 			continue
 		}
@@ -689,6 +706,10 @@ func (c *Config) provisionMacOS(missing []string, token string) (resultErr error
 			log.Error("svc.sh start failed", "letter", letter, "error", err)
 			lastErr = err
 			continue
+		}
+		// Only now that the new name is serving: drop an idle old-name entry.
+		if err := c.deleteIdleRunnerNamed(token, c.slotName("macos", letter), nil); err != nil {
+			log.Warn("old-name entry left registered", "letter", letter, "error", err)
 		}
 		succeeded++
 	}
@@ -757,7 +778,7 @@ func (c *Config) existingPoolLetters(mode string, candidates []string, token str
 	}
 	var existing []string
 	for _, l := range candidates {
-		present := names[c.runnerName(mode, l)]
+		present := slices.ContainsFunc(c.registeredNames(mode, l), func(n string) bool { return names[n] })
 		if mode == "linux" {
 			state := c.containerState(l)
 			if state == stateUnknown {

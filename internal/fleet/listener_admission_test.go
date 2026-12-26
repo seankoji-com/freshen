@@ -300,7 +300,7 @@ func TestAdmissionPartialBatchPreservesEarlierActiveListener(t *testing.T) {
 	if state := c.containerState("beta"); state != "" {
 		t.Fatalf("unregistered beta not removed: %s", state)
 	}
-	if len(entries()) != 2 || !containsStr(entries(), "mbp-alpha") || !containsStr(entries(), "mbp-omega-2") {
+	if len(entries()) != 2 || !containsStr(entries(), "mbp-linux-alpha") || !containsStr(entries(), "mbp-omega-2") {
 		t.Fatalf("wrong org cleanup scope: %v", entries())
 	}
 	broker, _ := os.ReadFile(orbLog)
@@ -321,7 +321,7 @@ func TestAdmissionPendingRecoveryFailurePreservesExactReceiptAndOrgEntry(t *test
 				t.Fatalf("uncertain recovery not held: %v", err)
 			}
 			r, err := loadListenerReceipts()
-			if err != nil || r.Attempts["beta"].ContainerID == "" || !containsStr(entries(), "mbp-beta") {
+			if err != nil || r.Attempts["beta"].ContainerID == "" || !containsStr(entries(), "mbp-linux-beta") {
 				t.Fatalf("uncertain cleanup lost identity or registration: %v %v entries=%v", r, err, entries())
 			}
 		})
@@ -491,7 +491,7 @@ func TestRefreshAllMintFailuresSkipHousekeeping(t *testing.T) {
 	c, _ := candidateConfig(t)
 	_, dockerLog, _ := admissionFixtures(t, c)
 	c.ContainerContract = "" // Legacy mode permits docker-prune.
-	stubJIT(t, "mbp-alpha", "mbp-beta")
+	stubJIT(t, "mbp-linux-alpha", "mbp-linux-beta")
 	c.token = "fixture"
 	result, err := c.replaceExited([]string{"alpha", "beta"}, replaceOpts{drift: true})
 	if err == nil || len(result.started) != 0 || len(result.failed) != 2 {
@@ -518,7 +518,7 @@ func TestAdmissionTeardownResumesAfterPartialSuccess(t *testing.T) {
 			for _, letter := range c.linuxLetters() {
 				setAdmissionState(t, states, letter, "exited")
 			}
-			t.Setenv(failure, "mbp-beta")
+			t.Setenv(failure, map[string]string{"FLEET_FAIL_RECOVER": "mbp-beta", "FLEET_FAIL_ORG_DELETE": "mbp-linux-beta"}[failure])
 			if _, err := c.reconcile("linux", 0, "fixture"); err == nil {
 				t.Fatal("partial teardown failure hidden")
 			}
