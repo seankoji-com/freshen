@@ -92,13 +92,21 @@ for scope in --local --worktree; do
   fi
 done
 
-"${git_ws[@]}" config --local --get-regexp '^(remote\..*\.(promisor|partialclonefilter)|extensions\.partialclone)$' >/dev/null 2>&1
+partial=0
+settings="$("${git_ws[@]}" config --local --get-regexp '^(remote\..*\.(promisor|partialclonefilter)|extensions\.partialclone)$' 2>/dev/null)"
 status=$?
 case "$status" in
-  0) add_reason "partial clone" ;;
+  0)
+    while read -r key value; do
+      [[ "$key" == *.promisor && "$value" == false ]] || partial=1
+    done <<<"$settings"
+    ;;
   1) ;;
   *) warn "partial clone check failed or timed out (status $status)" ;;
 esac
+# Promisor packs outlive the settings if a job removes the remote.
+compgen -G "$workspace/.git/objects/pack/*.promisor" >/dev/null && partial=1
+(( partial )) && add_reason "partial clone"
 
 # "S" marks a tracked file that was left out of the working tree.
 "${git_ws[@]}" ls-files -t 2>/dev/null | grep '^S ' >/dev/null 2>&1

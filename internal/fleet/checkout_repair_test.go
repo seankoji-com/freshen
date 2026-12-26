@@ -157,6 +157,8 @@ func TestCheckoutRepairErrorsAreAdvisory(t *testing.T) {
 		{name: "missing-git", omitted: "git"},
 		{name: "missing-timeout", omitted: "timeout"},
 		{name: "broken-git", stubs: map[string]string{"git": "exit 126"}},
+		{name: "missing-grep", omitted: "grep"},
+		{name: "sparse-checks-error", stubs: map[string]string{"git": "[[ $1 == --version || \"$*\" == *rev-parse* ]] && exit 0\nexit 128"}},
 		{name: "head-exit-126", stubs: map[string]string{"git": "[[ $1 == --version ]] && exit 0\nexit 126"}},
 		{name: "head-exit-127", stubs: map[string]string{"git": "[[ $1 == --version ]] && exit 0\nexit 127"}},
 		{name: "head-error", stubs: map[string]string{"git": "[[ $1 == --version ]] && exit 0\nexit 128"}},

@@ -41,11 +41,18 @@ func TestCheckoutRepairResetsSparseAndPartialCheckouts(t *testing.T) {
 		{"promisor", "partial clone", [][]string{{"config", "remote.origin.promisor", "true"}}},
 		{"partial-filter", "partial clone", [][]string{{"config", "remote.origin.partialclonefilter", "blob:none"}}},
 		{"partial-extension", "partial clone", [][]string{{"config", "core.repositoryformatversion", "1"}, {"config", "extensions.partialClone", "origin"}}},
+		{"orphaned-promisor-pack", "partial clone", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			workspace := filepath.Join(root, "repo", "repo")
 			commitFixture(t, workspace)
+			if tc.setup == nil {
+				pack := filepath.Join(workspace, ".git", "objects", "pack", "pack-fixture.promisor")
+				if err := os.WriteFile(pack, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			sibling := filepath.Join(root, "other", "other")
 			commitFixture(t, sibling)
 			localGit(t, sibling, "sparse-checkout", "set", "--no-cone", "/keep")
@@ -74,6 +81,7 @@ func TestCheckoutRepairPreservesCheckoutAfterSparseDisable(t *testing.T) {
 	}{
 		// What every actions/checkout run does; creates config.worktree.
 		{"disable", [][]string{{"sparse-checkout", "disable"}}},
+		{"promisor-false", [][]string{{"sparse-checkout", "disable"}, {"config", "remote.origin.promisor", "false"}}},
 		// Leaves info/sparse-checkout behind with every file present.
 		{"sparse-then-disable", [][]string{{"sparse-checkout", "set", "--no-cone", "/keep"}, {"sparse-checkout", "disable"}}},
 	} {
@@ -106,6 +114,7 @@ func TestCheckoutRepairSparseCleanupFailure(t *testing.T) {
 		wantExit     int
 	}{
 		{"git-metadata-remains", "rm", 1},
+		{"git-metadata-removal-times-out", "rm", 1},
 		{"only-files-remain", "find", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -113,9 +122,13 @@ func TestCheckoutRepairSparseCleanupFailure(t *testing.T) {
 			workspace := filepath.Join(root, "repo", "repo")
 			commitFixture(t, workspace)
 			localGit(t, workspace, "sparse-checkout", "set", "--no-cone", "/keep")
+			stub := "exit 1"
+			if strings.HasSuffix(tc.name, "times-out") {
+				stub = "exec /bin/sleep 20"
+			}
 			cmd := exec.Command("bash", "-c", checkoutRepairHook)
 			cmd.Env = append(os.Environ(), "FLEETY_SHARED_WORK_ROOT="+root, "GITHUB_WORKSPACE="+workspace,
-				"PATH="+hookToolPath(t, map[string]string{tc.broken: "exit 1"}, ""))
+				"PATH="+hookToolPath(t, map[string]string{tc.broken: stub}, ""))
 			out, err := cmd.CombinedOutput()
 			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.wantExit {
 				t.Fatalf("exit: want %d, got %v\n%s", tc.wantExit, err, out)
