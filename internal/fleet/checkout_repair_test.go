@@ -118,7 +118,7 @@ func TestCheckoutRepairRefusesOutsideAndRoot(t *testing.T) {
 func hookToolPath(t *testing.T, stubs map[string]string, omitted string) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"bash", "git", "timeout", "find", "rm"} {
+	for _, name := range []string{"bash", "git", "timeout", "find", "rm", "grep"} {
 		if name == omitted {
 			continue
 		}
@@ -300,6 +300,14 @@ func TestCheckoutRepairTimeoutAfterGitRemovalForcesReinit(t *testing.T) {
 }
 
 func TestComposeEntrypointInstallsAndRunsCheckoutHook(t *testing.T) {
+	for _, sparse := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unborn", true: "sparse"}[sparse], func(t *testing.T) {
+			testRenderedCheckoutHook(t, sparse)
+		})
+	}
+}
+
+func testRenderedCheckoutHook(t *testing.T, sparse bool) {
 	useTempConfig(t)
 	path, composeErr := defaultConfig().generateCompose()
 	if composeErr != nil {
@@ -326,7 +334,12 @@ func TestComposeEntrypointInstallsAndRunsCheckoutHook(t *testing.T) {
 	if err := os.MkdirAll(workspace, 0700); err != nil {
 		t.Fatal(err)
 	}
-	localGit(t, workspace, "init", "-q")
+	if sparse {
+		commitFixture(t, workspace)
+		localGit(t, workspace, "sparse-checkout", "set", "--no-cone", "/keep")
+	} else {
+		localGit(t, workspace, "init", "-q")
+	}
 	fixture := "#!/bin/bash\nset -eu\ntest -x \"$ACTIONS_RUNNER_HOOK_JOB_STARTED\"\nbash \"$ACTIONS_RUNNER_HOOK_JOB_STARTED\"\ntest ! -e \"$GITHUB_WORKSPACE/.git\"\n"
 	if err := os.WriteFile(filepath.Join(appSource, "run.sh"), []byte(fixture), 0700); err != nil {
 		t.Fatal(err)

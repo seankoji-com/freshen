@@ -24,6 +24,12 @@ For a new host, install Docker with Compose and Gum for prompts. Run `freshen fl
 
 **Always specify both counts when scaling.** One count sets the native pool to zero. Zero removes runners. Never scale to zero to migrate. Freshen saves the new counts before draining. Busy jobs get 30 minutes per pool by default. Use `--drain-timeout=1h` to extend the wait. On timeout or failed busy lookup, inspect the remaining runners and retry the same counts. The explicit `--force` option can interrupt jobs.
 
+## Workspace repair before each job
+
+A Docker runner's work volume outlives the runner. Before each job, the job-start hook empties that job's workspace if its checkout has no valid `HEAD`, or is sparse, partial or has skip-worktree files. The next `actions/checkout` then clones again. A workflow that asks for a sparse or partial checkout therefore starts from a fresh clone each time.
+
+The hook logs `removing sparse or partial checkout before this job` with the reason. It fails the job only if it finds such a checkout and cannot remove its `.git`. Other hook problems warn and let the job continue. This hook replaces any job-started hook set by the image. Container contract mode does not use it.
+
 ## Switch scheduled jobs on macOS
 
 Run the generator as your login user without sudo. Choose a new directory inside a folder you control. Use Homebrew’s stable executable link so the jobs keep working after upgrades.
