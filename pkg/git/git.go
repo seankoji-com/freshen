@@ -1820,7 +1820,7 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 	if origBranch == defaultBranch {
 		if !hasUnstagedChanges {
 			s.log(" On default branch '%s' (clean). Running git pull --no-rebase origin %s...", defaultBranch, defaultBranch)
-			pullCmd := proc.Command(ctx, "git", "-C", item.Path, "pull", "--no-rebase", "origin", defaultBranch)
+			pullCmd := englishGit(ctx, item.Path, "pull", "--no-rebase", "origin", defaultBranch)
 			var pullOut bytes.Buffer
 			pullCmd.Stdout = &pullOut
 			pullCmd.Stderr = &pullOut
@@ -1888,7 +1888,7 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 		}
 		lookupCancel()
 
-		pullCmd := proc.Command(ctx, "git", "-C", item.Path, "pull", "--no-rebase", "origin", defaultBranch)
+		pullCmd := englishGit(ctx, item.Path, "pull", "--no-rebase", "origin", defaultBranch)
 		var dirtyPullOut bytes.Buffer
 		pullCmd.Stdout = &dirtyPullOut
 		pullCmd.Stderr = &dirtyPullOut
@@ -1897,12 +1897,11 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), CleanupTimeout)
 		defer cleanupCancel()
 		// A conflicted merge would block the restore; back it out first. The
-		// sync refused to start with a merge already in progress, so any merge
-		// found here was started by this pull, unless git refused to pull
-		// because the user started one meanwhile.
+		// sync refused to start with a merge already in progress, but the user
+		// may have started one since.
 		undone := false
 		var clashing []string
-		if pullErr != nil && !gitRefused(pullErr) && mergeInProgress(cleanupCtx, item.Path) {
+		if pullErr != nil && startedMerge(cleanupCtx, item.Path, dirtyPullOut.String()) {
 			undone = true
 			clashing, _ = conflictedFiles(cleanupCtx, item.Path)
 			if abortOut, abortErr := combinedCmd(proc.Command(cleanupCtx, "git", "-C", item.Path, "merge", "--abort")); abortErr != nil {
@@ -1958,7 +1957,7 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 		}
 		item.CurrentBranch = defaultBranch
 
-		pullCmd := proc.Command(ctx, "git", "-C", item.Path, "pull", "--no-rebase", "origin", defaultBranch)
+		pullCmd := englishGit(ctx, item.Path, "pull", "--no-rebase", "origin", defaultBranch)
 		var pullOut bytes.Buffer
 		pullCmd.Stdout = &pullOut
 		pullCmd.Stderr = &pullOut
@@ -1985,13 +1984,12 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 	// --autostash: without it git refuses to rebase a dirty tree at all. On
 	// conflict, the --abort below restores the autostash.
 	stashesBefore, stashListErr := stashEntries(ctx, item.Path)
-	rebaseCmd := proc.Command(ctx, "git", "-C", item.Path, "rebase", "--autostash", rebaseTarget)
+	rebaseCmd := englishGit(ctx, item.Path, "rebase", "--autostash", rebaseTarget)
 	var rebaseOut bytes.Buffer
 	rebaseCmd.Stdout = &rebaseOut
 	rebaseCmd.Stderr = &rebaseOut
 
-	rebaseErr := runCmd(rebaseCmd)
-	if rebaseErr == nil {
+	if err := runCmd(rebaseCmd); err == nil {
 		// A rebase that succeeds but cannot re-apply its autostash still
 		// exits 0; git keeps the changes as a new stash entry and leaves
 		// conflict markers in the tree. Detect that by the entry it adds.
@@ -2022,7 +2020,7 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 		}
 		s.finish(StatusRebased, "Rebased", "󰄬 Rebased '%s' onto '%s'.", origBranch, rebaseTarget)
 	} else {
-		s.rebaseFailed(rebaseErr, origBranch, rebaseTarget, rebaseOut.String())
+		s.rebaseFailed(origBranch, rebaseTarget, rebaseOut.String())
 	}
 }
 

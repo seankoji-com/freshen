@@ -120,8 +120,9 @@ unfinished work (`readUnfinishedWork`: a merge, rebase, `git am`, cherry-pick,
 revert or unmerged files). Git's own state for these is all that marks them, so
 stashing, `add -A` or `rebase --abort` there would discard the user's work or
 hide the conflict. A sync checks again right before it switches branch or
-rebases, and undoes a merge or rebase only when its own command started one and
-stopped (`gitRefused` tells the two apart). A sync treats its preflight reads (checkout,
+rebases, and afterwards undoes only what its own command started: not a rebase
+git says was already there (`foundOneInProgress`), nor a merge of any commit but
+the one just fetched (`startedMerge`). A sync treats its preflight reads (checkout,
 current branch, default branch, unfinished work, dirty state) as required: if
 one fails or times out, the sync ends with status `ERROR` / "Read Err" and the
 reason before any clone, checkout, stash or pull, instead of acting on a

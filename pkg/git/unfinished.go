@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -265,12 +266,32 @@ func (s *syncSession) refuseUnfinished(ctx context.Context) bool {
 	return true
 }
 
-// gitRefused reports that git declined to start a pull or rebase (exit 128),
-// for example because one is already in progress, rather than starting it and
-// stopping (exit 1). What is in progress then is not freshen's to abort.
-func gitRefused(err error) bool {
-	var exitErr *exec.ExitError
-	return errors.As(err, &exitErr) && exitErr.ExitCode() == 128
+// englishGit is a git command whose messages are not translated, for the
+// commands whose output decides what happens next.
+func englishGit(ctx context.Context, path string, args ...string) *exec.Cmd {
+	cmd := proc.Command(ctx, "git", append([]string{"-C", path}, args...)...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	return cmd
+}
+
+// foundOneInProgress reports that git declined to pull or rebase because the
+// user already had a merge or rebase under way. Its exit status cannot tell:
+// a rebase that git started and that then died also exits 128.
+func foundOneInProgress(output string) bool {
+	return strings.Contains(output, "there is already a rebase-") ||
+		strings.Contains(output, "You have not concluded your merge") ||
+		strings.Contains(output, "is not possible because you have unmerged files")
+}
+
+// startedMerge reports whether the merge in progress is the one a failed pull
+// started: git did not decline, and it merges the commit that pull fetched.
+func startedMerge(ctx context.Context, path, output string) bool {
+	if foundOneInProgress(output) {
+		return false
+	}
+	merging, mergeErr := runner.Run(ctx, "git", "-C", path, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+	fetched, fetchErr := runner.Run(ctx, "git", "-C", path, "rev-parse", "-q", "--verify", "FETCH_HEAD")
+	return mergeErr == nil && fetchErr == nil && bytes.Equal(merging, fetched)
 }
 
 // withoutAdvice is git's output without its suggestions for continuing, which
@@ -278,7 +299,8 @@ func gitRefused(err error) bool {
 func withoutAdvice(output string) string {
 	var kept []string
 	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
-		if strings.HasPrefix(line, "hint:") || strings.Contains(line, "--continue") || strings.Contains(line, "git commit") {
+		if strings.HasPrefix(line, "hint:") || strings.Contains(line, "--continue") || strings.Contains(line, "git commit") ||
+			strings.Contains(line, "commit the result") {
 			continue
 		}
 		kept = append(kept, line)
@@ -292,8 +314,12 @@ func (s *syncSession) pullFailed(pullErr error, branch, output string) {
 	// A fresh context: the pull may have failed because the sync's ended.
 	ctx, cancel := context.WithTimeout(context.Background(), CleanupTimeout)
 	defer cancel()
-	if files, err := conflictedFiles(ctx, s.item.Path); err == nil && len(files) > 0 && !gitRefused(pullErr) {
-		s.finish(StatusError, "Merge Pending", "󰅙 Your commits on '%s' clash with GitHub's in %s. The merge is open and nothing is lost: edit the marked lines, run git add on each file, then git commit. Or go back with git merge --abort.", branch, fileList(files))
+	if startedMerge(ctx, s.item.Path, output) {
+		if files, err := conflictedFiles(ctx, s.item.Path); err == nil && len(files) > 0 {
+			s.finish(StatusError, "Merge Pending", "󰅙 Your commits on '%s' clash with GitHub's in %s. The merge is open and nothing is lost: edit the marked lines, run git add on each file, then git commit. Or go back with git merge --abort.", branch, fileList(files))
+			return
+		}
+	} else if foundOneInProgress(output) && s.refuseUnfinished(ctx) {
 		return
 	}
 	if strings.TrimSpace(output) == "" {
@@ -302,24 +328,29 @@ func (s *syncSession) pullFailed(pullErr error, branch, output string) {
 	s.finish(StatusError, "Pull Error", "󰅙 git pull error: %s", output)
 }
 
-// rebaseFailed ends a sync whose rebase failed, after undoing it. A rebase
-// that git refused to start is not undone: whatever is in progress is the
-// user's.
-func (s *syncSession) rebaseFailed(rebaseErr error, branch, target, output string) {
+// rebaseFailed ends a sync whose rebase failed, after undoing whatever part of
+// it git had started. A rebase the user already had in progress is left alone.
+func (s *syncSession) rebaseFailed(branch, target, output string) {
 	// A fresh context, so a mid-rebase state isn't left behind even if the
 	// sync itself was cancelled.
 	ctx, cancel := context.WithTimeout(context.Background(), CleanupTimeout)
 	defer cancel()
-	if gitRefused(rebaseErr) {
-		if !s.refuseUnfinished(ctx) {
-			s.finish(StatusError, "Rebase Error", "󰅙 Git would not rebase '%s' onto '%s'; nothing was changed. Git said: %s", branch, target, strings.TrimSpace(output))
-		}
+	if foundOneInProgress(output) && s.refuseUnfinished(ctx) {
 		return
 	}
 	path := s.item.Path
 	files, filesErr := conflictedFiles(ctx, path)
+
+	started, err := gitDirHas(ctx, path, "rebase-merge")
+	if err == nil && !started {
+		started, err = gitDirHas(ctx, path, "rebase-apply")
+	}
+	if err == nil && !started {
+		s.finish(StatusError, "Rebase Error", "󰅙 Git could not start rebasing '%s' onto '%s', so no rebase is in progress. Git said: %s", branch, target, strings.TrimSpace(output))
+		return
+	}
 	if out, abortErr := combinedCmd(proc.Command(ctx, "git", "-C", path, "rebase", "--abort")); abortErr != nil {
-		s.finish(StatusRebaseConflict, "Conflict", "󰅙 Rebasing '%s' onto '%s' failed and could not be undone (%v %s). Run git status before relying on the tree.", branch, target, abortErr, strings.TrimSpace(string(out)))
+		s.finish(StatusRebaseConflict, "Conflict", "󰅙 Rebasing '%s' onto '%s' failed and could not be undone (%v %s). Run git status before relying on the tree. Git said: %s", branch, target, abortErr, strings.TrimSpace(string(out)), strings.TrimSpace(output))
 		return
 	}
 	if filesErr == nil && len(files) > 0 {

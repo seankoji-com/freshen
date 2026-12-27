@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/seankoji-com/freshen/pkg/proc"
 )
 
 // newUpstreamFixture is a syncFixture whose origin is an ordinary checkout, so
@@ -198,19 +196,103 @@ func TestRebaseGitRefusedToStartIsNotAborted(t *testing.T) {
 	f.clash()
 	stopsOnConflict(t, f.work, "rebase", "origin/main")
 	f.write("tracked.txt", "my careful resolution\n")
-	err := runCmd(proc.Command(context.Background(), "git", "-C", f.work, "rebase", "--autostash", "origin/main"))
-	if !gitRefused(err) {
-		t.Fatalf("second rebase: %v, want exit status 128", err)
+	// Translated messages must not hide the reason.
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	out, err := combinedCmd(englishGit(context.Background(), f.work, "rebase", "--autostash", "origin/main"))
+	if err == nil || !foundOneInProgress(string(out)) {
+		t.Fatalf("second rebase: %v, not recognised as already in progress:\n%s", err, out)
 	}
 
 	s := &syncSession{item: &RepoItem{Name: "work", Path: f.work}}
-	s.rebaseFailed(err, "feature", "origin/main", "output")
+	s.rebaseFailed("feature", "origin/main", string(out))
 
 	if s.item.StatusMsg != "Rebase Pending" {
 		t.Errorf("status = %s/%s, want Rebase Pending", s.item.Status, s.item.StatusMsg)
 	}
 	if got := f.readWork("tracked.txt"); got != "my careful resolution\n" {
 		t.Errorf("the user's resolution was changed to %q", got)
+	}
+}
+
+// A rebase can stop partway with no file in conflict: here git re-applies a
+// resolution it remembers and waits. It is still freshen's to undo, because
+// the user's edit is set aside in it, and "--continue" is no longer advice.
+func TestSyncUndoesItsRebaseThatStoppedWithoutConflicts(t *testing.T) {
+	f := newUpstreamFixture(t)
+	f.commit(f.work, "notes.txt", "committed\n", "notes")
+	runGit(t, f.work, "checkout", "-b", "feature")
+	f.clash()
+	head := runGit(t, f.work, "rev-parse", "HEAD")
+	runGit(t, f.work, "config", "rerere.enabled", "true")
+	runGit(t, f.work, "config", "rerere.autoupdate", "true")
+	stopsOnConflict(t, f.work, "rebase", "origin/main")
+	f.write("tracked.txt", "remembered\n")
+	runGit(t, f.work, "add", "tracked.txt")
+	runGit(t, f.work, "-c", "core.editor=true", "rebase", "--continue")
+	runGit(t, f.work, "reset", "--hard", head)
+	f.write("notes.txt", "my edit\n")
+
+	item := f.sync(false)
+
+	if item.Status != StatusError || item.StatusMsg != "Rebase Error" {
+		t.Fatalf("status = %s/%s, want ERROR/Rebase Error; logs:\n%s", item.Status, item.StatusMsg, strings.Join(item.Logs, "\n"))
+	}
+	wantLog(t, item, "freshen undid it", "no rebase is in progress")
+	if strings.Contains(lastLog(item), "--continue") {
+		t.Errorf("advises continuing a rebase that was undone: %q", lastLog(item))
+	}
+	if got := f.readWork("notes.txt"); got != "my edit\n" {
+		t.Errorf("the uncommitted edit was not put back: %q", got)
+	}
+	if got := runGit(t, f.work, "rev-parse", "HEAD"); got != head {
+		t.Errorf("HEAD = %s, want %s", got, head)
+	}
+	if work, err := readUnfinishedWork(context.Background(), f.work); err != nil || work != nil {
+		t.Errorf("left unfinished work: %+v, %v", work, err)
+	}
+}
+
+// Git can also stop before a rebase starts, with nothing to undo.
+func TestSyncSaysWhenARebaseNeverStarted(t *testing.T) {
+	f := newUpstreamFixture(t)
+	runGit(t, f.work, "checkout", "-b", "feature")
+	f.commit(f.work, "feature.txt", "feature\n", "feature work")
+	f.commit(f.peer, "same.txt", "theirs\n", "upstream adds same.txt")
+	f.write("same.txt", "mine, never committed\n")
+
+	item := f.sync(false)
+
+	if item.Status != StatusError || item.StatusMsg != "Rebase Error" {
+		t.Fatalf("status = %s/%s, want ERROR/Rebase Error; logs:\n%s", item.Status, item.StatusMsg, strings.Join(item.Logs, "\n"))
+	}
+	wantLog(t, item, "same.txt", "no rebase is in progress")
+	if strings.Contains(lastLog(item), "could not be undone") {
+		t.Errorf("claims a failed undo: %q", lastLog(item))
+	}
+	if got := f.readWork("same.txt"); got != "mine, never committed\n" {
+		t.Errorf("same.txt = %q", got)
+	}
+}
+
+// Only a merge of the commit a pull fetched can be that pull's.
+func TestStartedMergeIgnoresTheUsersMerge(t *testing.T) {
+	ctx := context.Background()
+	f := newUpstreamFixture(t)
+	runGit(t, f.work, "checkout", "-b", "other")
+	f.commit(f.work, "tracked.txt", "other\n", "other change")
+	runGit(t, f.work, "checkout", "main")
+	f.clash()
+	stopsOnConflict(t, f.work, "merge", "other")
+	if startedMerge(ctx, f.work, "") {
+		t.Error("the user's merge was taken for freshen's")
+	}
+	runGit(t, f.work, "merge", "--abort")
+	stopsOnConflict(t, f.work, "pull", "--no-rebase", "origin", "main")
+	if !startedMerge(ctx, f.work, "") {
+		t.Error("the pull's own merge was not recognised")
+	}
+	if startedMerge(ctx, f.work, "error: You have not concluded your merge (MERGE_HEAD exists).") {
+		t.Error("a merge git found in progress was taken for freshen's")
 	}
 }
 
@@ -256,7 +338,7 @@ func TestConflictHintNamesOnlyAStashOfTheSameFiles(t *testing.T) {
 }
 
 func TestWithoutAdvice(t *testing.T) {
-	out := "error: could not apply 1234\nhint: run \"git rebase --continue\".\nNot committing merge; use 'git commit' to complete the merge.\nhook said no\n"
+	out := "error: could not apply 1234\nhint: run \"git rebase --continue\".\nNot committing merge; use 'git commit' to complete the merge.\nAutomatic merge failed; fix conflicts and then commit the result.\nhook said no\n"
 	if got := withoutAdvice(out); got != "error: could not apply 1234\nhook said no" {
 		t.Errorf("withoutAdvice = %q", got)
 	}
