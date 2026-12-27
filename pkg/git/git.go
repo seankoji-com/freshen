@@ -1793,16 +1793,7 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 	// Unfinished work belongs to the user: a pull or rebase would fail on it,
 	// cleaning up after that failure would abort it, and stashing would clear
 	// the record of which files are still in conflict.
-	unfinished, readErr := readUnfinishedWork(ctx, item.Path)
-	if readErr != nil {
-		s.finish(StatusError, "Read Err", "󰅙 Could not check '%s' for unfinished work (%s); nothing was changed.", item.Path, readFailure(readErr))
-		return
-	}
-	if unfinished != nil {
-		if dirty, err := readDirty(ctx, item.Path); err == nil {
-			item.HasUnstagedChanges = dirty
-		}
-		s.finish(StatusError, unfinished.status, "󰅙 '%s' %s. %s, then sync again; nothing was changed.", item.Name, unfinished.problem, unfinished.next)
+	if s.refuseUnfinished(ctx) {
 		return
 	}
 
@@ -1840,7 +1831,7 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 					s.finish(StatusUpdated, "Updated", "󰄬 Successfully pulled '%s'.", defaultBranch)
 				}
 			} else {
-				s.pullFailed(defaultBranch, pullOut.String())
+				s.pullFailed(err, defaultBranch, pullOut.String())
 			}
 			return
 		}
@@ -1907,12 +1898,15 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 		defer cleanupCancel()
 		// A conflicted merge would block the restore; back it out first. The
 		// sync refused to start with a merge already in progress, so any merge
-		// found here was started by this pull.
-		var undone []string // the files of a conflicted merge that was backed out
-		if pullErr != nil && mergeInProgress(cleanupCtx, item.Path) {
-			undone, _ = conflictedFiles(cleanupCtx, item.Path)
+		// found here was started by this pull, unless git refused to pull
+		// because the user started one meanwhile.
+		undone := false
+		var clashing []string
+		if pullErr != nil && !gitRefused(pullErr) && mergeInProgress(cleanupCtx, item.Path) {
+			undone = true
+			clashing, _ = conflictedFiles(cleanupCtx, item.Path)
 			if abortOut, abortErr := combinedCmd(proc.Command(cleanupCtx, "git", "-C", item.Path, "merge", "--abort")); abortErr != nil {
-				undone = nil
+				undone = false
 				s.log("󰀪 git merge --abort failed — repository may be left mid-merge: %v %s", abortErr, strings.TrimSpace(string(abortOut)))
 			}
 		}
@@ -1928,8 +1922,12 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 			return
 		}
 		item.Stashed = false
-		if len(undone) > 0 {
-			s.finish(StatusError, "Pull Error", "󰅙 Your commits on '%s' clash with GitHub's in %s, so freshen undid the merge: your commits and uncommitted changes are back, and no merge is in progress. To resolve it yourself, commit your changes, then run git pull --no-rebase origin %s.", defaultBranch, fileList(undone), defaultBranch)
+		if undone && len(clashing) > 0 {
+			s.finish(StatusError, "Pull Error", "󰅙 Your commits on '%s' clash with GitHub's in %s, so freshen undid the merge: your commits and uncommitted changes are back, and no merge is in progress. To resolve it yourself, commit your changes, then run git pull --no-rebase origin %s.", defaultBranch, fileList(clashing), defaultBranch)
+			return
+		}
+		if undone {
+			s.finish(StatusError, "Pull Error", "󰅙 Pulling '%s' stopped before its merge was committed, so freshen undid the merge: your commits and uncommitted changes are back, and no merge is in progress. Git said: %s", defaultBranch, withoutAdvice(dirtyPullOut.String()))
 			return
 		}
 		if pullErr != nil {
@@ -1948,6 +1946,11 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 	if !hasUnstagedChanges {
 		s.log("󰀪 Feature branch '%s' is clean. Switching the checkout to '%s' (branch '%s' is kept) and running git pull --no-rebase origin %s...", origBranch, defaultBranch, origBranch, defaultBranch)
 
+		// The pull request lookup can take long enough for the user to have
+		// started something here since the first check.
+		if s.refuseUnfinished(ctx) {
+			return
+		}
 		coCmd := proc.Command(ctx, "git", "-C", item.Path, "checkout", defaultBranch)
 		if err := runCmd(coCmd); err != nil {
 			s.finish(StatusError, "Checkout Err", "󰅙 Failed to checkout '%s': %v", defaultBranch, err)
@@ -1962,7 +1965,7 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 		if err := runCmd(pullCmd); err == nil {
 			s.finish(StatusSwitchedDefault, "Switched", "󰄬 Switched from '%s' to '%s' and pulled.", origBranch, defaultBranch)
 		} else {
-			s.pullFailed(defaultBranch, pullOut.String())
+			s.pullFailed(err, defaultBranch, pullOut.String())
 		}
 		return
 	}
@@ -1973,6 +1976,11 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 	if err := runCmd(proc.Command(ctx, "git", "-C", item.Path, "fetch", "origin")); err != nil {
 		s.log("󰀪 git fetch origin failed (continuing): %v", err)
 	}
+	// Check again: the lookup and the fetch can take long enough for the user
+	// to have started a rebase of their own.
+	if s.refuseUnfinished(ctx) {
+		return
+	}
 	rebaseTarget := fmt.Sprintf("origin/%s", defaultBranch)
 	// --autostash: without it git refuses to rebase a dirty tree at all. On
 	// conflict, the --abort below restores the autostash.
@@ -1982,7 +1990,8 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 	rebaseCmd.Stdout = &rebaseOut
 	rebaseCmd.Stderr = &rebaseOut
 
-	if err := runCmd(rebaseCmd); err == nil {
+	rebaseErr := runCmd(rebaseCmd)
+	if rebaseErr == nil {
 		// A rebase that succeeds but cannot re-apply its autostash still
 		// exits 0; git keeps the changes as a new stash entry and leaves
 		// conflict markers in the tree. Detect that by the entry it adds.
@@ -2013,7 +2022,7 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 		}
 		s.finish(StatusRebased, "Rebased", "󰄬 Rebased '%s' onto '%s'.", origBranch, rebaseTarget)
 	} else {
-		s.rebaseFailed(origBranch, rebaseTarget, rebaseOut.String())
+		s.rebaseFailed(rebaseErr, origBranch, rebaseTarget, rebaseOut.String())
 	}
 }
 
@@ -2295,7 +2304,11 @@ func CloneRepo(parent context.Context, org, ghRepoName, targetPath string) error
 	ctx, cancel := context.WithTimeout(parent, cloneTimeout)
 	defer cancel()
 	cmd := proc.Command(ctx, "gh", "repo", "clone", fmt.Sprintf("%s/%s", org, ghRepoName), targetPath)
-	return runCmd(cmd)
+	out, err := combinedCmd(cmd)
+	if detail := strings.TrimSpace(string(out)); err != nil && detail != "" {
+		return fmt.Errorf("%w: %s", err, detail)
+	}
+	return err
 }
 
 // ValidateWorkspacePath rejects paths outside workspace, including existing symlinks.

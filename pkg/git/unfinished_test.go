@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/seankoji-com/freshen/pkg/proc"
 )
 
 // newUpstreamFixture is a syncFixture whose origin is an ordinary checkout, so
@@ -103,6 +105,14 @@ func TestSyncAndPublishLeaveUnfinishedWorkAlone(t *testing.T) {
 			f.commit(f.work, "tracked.txt", "newer\n", "newer change")
 			stopsOnConflict(f.t, f.work, "revert", "HEAD~1")
 		}},
+		{"cherry-pick series between commits", "Cherry-pick Pending", func(f *syncFixture) {
+			f.commit(f.peer, "second.txt", "second\n", "second upstream change")
+			runGit(f.t, f.work, "fetch", "origin")
+			stopsOnConflict(f.t, f.work, "cherry-pick", "origin/main~1", "origin/main")
+			f.write("tracked.txt", "resolved\n")
+			runGit(f.t, f.work, "add", "tracked.txt")
+			runGit(f.t, f.work, "commit", "-m", "first pick resolved")
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withFakeGHDefaultBranch(t, func(string) (string, error) { return "main", nil })
@@ -119,9 +129,14 @@ func TestSyncAndPublishLeaveUnfinishedWorkAlone(t *testing.T) {
 				if item.Status != StatusError || item.StatusMsg != tc.status {
 					t.Fatalf("status = %s/%s, want ERROR/%s; logs:\n%s", item.Status, item.StatusMsg, tc.status, strings.Join(item.Logs, "\n"))
 				}
-				wantLog(t, item, "has an unfinished ", "git add", "--abort, which drops", "nothing was changed")
-				if tc.name != "git am" {
-					wantLog(t, item, "with conflicts in tracked.txt")
+				wantLog(t, item, "has an unfinished ", "--abort, which drops", "nothing was changed")
+				switch tc.name {
+				case "git am":
+					wantLog(t, item, "git add on each file you fixed, then git am --continue")
+				case "cherry-pick series between commits":
+					wantLog(t, item, "git cherry-pick --continue")
+				default:
+					wantLog(t, item, "with conflicts in tracked.txt", "git add")
 				}
 				if !item.HasUnstagedChanges {
 					t.Error("the unfinished work is not shown as local changes")
@@ -146,6 +161,104 @@ func TestSyncAndPublishLeaveUnfinishedWorkAlone(t *testing.T) {
 				t.Errorf("sync stashed %d entries", n)
 			}
 		})
+	}
+}
+
+// The pull request lookup and the fetch take time. A rebase the user starts
+// meanwhile, and the resolution they type, are theirs.
+func TestSyncLeavesARebaseStartedMeanwhileAlone(t *testing.T) {
+	f := newUpstreamFixture(t)
+	runGit(t, f.work, "checkout", "-b", "feature")
+	f.clash()
+	f.write("wip.txt", "uncommitted\n")
+	started := false
+	item := &RepoItem{Name: "work", Path: f.work}
+	SyncRepository(context.Background(), item, func(r *RepoItem) {
+		if started || !strings.Contains(lastLog(r), "Executing git fetch and git rebase") {
+			return
+		}
+		started = true
+		stopsOnConflict(t, f.work, "rebase", "origin/main")
+		f.write("tracked.txt", "my careful resolution\n")
+	}, false)
+
+	if !started || item.StatusMsg != "Rebase Pending" {
+		t.Fatalf("started %v, status = %s/%s, want Rebase Pending; logs:\n%s", started, item.Status, item.StatusMsg, strings.Join(item.Logs, "\n"))
+	}
+	if got := f.readWork("tracked.txt"); got != "my careful resolution\n" {
+		t.Errorf("the user's resolution was changed to %q", got)
+	}
+}
+
+// Even a rebase that starts after the last check is not aborted: git refuses
+// to start freshen's, so the one in progress cannot be freshen's.
+func TestRebaseGitRefusedToStartIsNotAborted(t *testing.T) {
+	f := newUpstreamFixture(t)
+	runGit(t, f.work, "checkout", "-b", "feature")
+	f.clash()
+	stopsOnConflict(t, f.work, "rebase", "origin/main")
+	f.write("tracked.txt", "my careful resolution\n")
+	err := runCmd(proc.Command(context.Background(), "git", "-C", f.work, "rebase", "--autostash", "origin/main"))
+	if !gitRefused(err) {
+		t.Fatalf("second rebase: %v, want exit status 128", err)
+	}
+
+	s := &syncSession{item: &RepoItem{Name: "work", Path: f.work}}
+	s.rebaseFailed(err, "feature", "origin/main", "output")
+
+	if s.item.StatusMsg != "Rebase Pending" {
+		t.Errorf("status = %s/%s, want Rebase Pending", s.item.Status, s.item.StatusMsg)
+	}
+	if got := f.readWork("tracked.txt"); got != "my careful resolution\n" {
+		t.Errorf("the user's resolution was changed to %q", got)
+	}
+}
+
+// Neither --continue nor --abort can read a rebase killed while it started.
+func TestSyncAdvisesQuittingAnInterruptedRebase(t *testing.T) {
+	f := newUpstreamFixture(t)
+	if err := os.Mkdir(filepath.Join(f.work, ".git", "rebase-merge"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	item := f.sync(false)
+
+	if item.StatusMsg != "Rebase Pending" {
+		t.Fatalf("status = %s/%s, want Rebase Pending; logs: %v", item.Status, item.StatusMsg, item.Logs)
+	}
+	wantLog(t, item, "git rebase --quit", "git stash list")
+	runGit(t, f.work, "rebase", "--quit")
+	if item = f.sync(false); item.Status != StatusUpToDate {
+		t.Errorf("after the advice: %s/%s; logs: %v", item.Status, item.StatusMsg, item.Logs)
+	}
+}
+
+// The user's own stash pop can conflict too. An unrelated entry an old sync
+// left must not be presented as their changes.
+func TestConflictHintNamesOnlyAStashOfTheSameFiles(t *testing.T) {
+	f := newUpstreamFixture(t)
+	f.write("other.txt", "old\n")
+	runGit(t, f.work, "add", "other.txt")
+	runGit(t, f.work, "stash", "push", "-m", "freshen auto-stash old")
+	f.write("tracked.txt", "my edit\n")
+	runGit(t, f.work, "stash", "push", "-m", "my work")
+	f.commit(f.work, "tracked.txt", "newer\n", "newer")
+	stopsOnConflict(t, f.work, "stash", "pop")
+
+	item := f.sync(false)
+
+	if item.StatusMsg != "Conflict" {
+		t.Fatalf("status = %s/%s, want Conflict", item.Status, item.StatusMsg)
+	}
+	if strings.Contains(lastLog(item), "stash") {
+		t.Errorf("log points at an unrelated stash: %q", lastLog(item))
+	}
+}
+
+func TestWithoutAdvice(t *testing.T) {
+	out := "error: could not apply 1234\nhint: run \"git rebase --continue\".\nNot committing merge; use 'git commit' to complete the merge.\nhook said no\n"
+	if got := withoutAdvice(out); got != "error: could not apply 1234\nhook said no" {
+		t.Errorf("withoutAdvice = %q", got)
 	}
 }
 
