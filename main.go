@@ -15,11 +15,14 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/seankoji-com/freshen/internal/fleet"
 	"github.com/seankoji-com/freshen/pkg/config"
 	"github.com/seankoji-com/freshen/pkg/git"
+	"github.com/seankoji-com/freshen/pkg/jobs"
 	"github.com/seankoji-com/freshen/pkg/tui"
 )
 
@@ -401,6 +404,10 @@ func runNonInteractive(ctx context.Context, targetDir, targetOrg string, deleteA
 		fmt.Println("No GitHub owner configured; processing local repositories only.")
 	}
 
+	// Everything that needs the user, repeated together at the end so it is
+	// not lost among the repositories that went well.
+	var problems []batchProblem
+
 	// Fetch org repos
 	var orgRepos []git.GHRepoInfo
 	var err error
@@ -409,6 +416,7 @@ func runNonInteractive(ctx context.Context, targetDir, targetOrg string, deleteA
 	}
 	if err != nil {
 		fmt.Printf("Warning: failed to query GitHub org: %v\n", err)
+		problems = append(problems, batchProblem{targetOrg, "GitHub not read", fmt.Sprintf("Missing repositories were not cloned: %v", err)})
 	}
 
 	// Delete archived repos & clone missing active repos. Like the TUI, batch
@@ -436,9 +444,11 @@ func runNonInteractive(ctx context.Context, targetDir, targetOrg string, deleteA
 				fmt.Printf("↳ Deleting local directory for archived repo '%s'...\n", localDir)
 				if delErr := deleteLocalRepo(ctx, targetDir, localPath, targetOrg, ghRepo); delErr != nil {
 					fmt.Printf("  ↳ Warning: failed to delete '%s': %v\n", localPath, delErr)
+					problems = append(problems, batchProblem{localDir, "Not deleted", delErr.Error()})
 				}
 			} else if !os.IsNotExist(statErr) {
 				fmt.Printf("  ↳ Warning: cannot inspect '%s': %v\n", localPath, statErr)
+				problems = append(problems, batchProblem{localDir, "Not deleted", statErr.Error()})
 			}
 			continue
 		}
@@ -446,6 +456,7 @@ func runNonInteractive(ctx context.Context, targetDir, targetOrg string, deleteA
 			fmt.Printf("↳ Cloning new active repo '%s'...\n", ghRepo.Name)
 			if cloneErr := cloneRepo(ctx, targetOrg, ghRepo.Name, localPath); cloneErr != nil {
 				fmt.Printf("  ↳ Warning: failed to clone '%s': %v\n", ghRepo.Name, cloneErr)
+				problems = append(problems, batchProblem{ghRepo.Name, "Not cloned", cloneErr.Error()})
 			}
 		}
 	}
@@ -454,6 +465,7 @@ func runNonInteractive(ctx context.Context, targetDir, targetOrg string, deleteA
 	entries, err := git.ScanLocalDirectory(targetDir)
 	if err != nil {
 		fmt.Printf("Warning: failed to read %s: %v\n", targetDir, err)
+		problems = append(problems, batchProblem{targetDir, "Not read", err.Error()})
 	}
 	for idx, name := range entries {
 		if ctx.Err() != nil {
@@ -483,11 +495,53 @@ func runNonInteractive(ctx context.Context, targetDir, targetOrg string, deleteA
 		if item.DraftPRURL != "" {
 			fmt.Printf("  ↳ Draft PR: %s\n", item.DraftPRURL)
 		}
+		if item.Status == git.StatusError || item.Status == git.StatusRebaseConflict {
+			problems = append(problems, batchProblem{name, item.StatusMsg, lastLog(item.Logs)})
+		}
 	}
 
 	if ctx.Err() != nil {
 		fmt.Printf("\nBatch sync interrupted; remaining repositories were not processed.\n")
+		printProblems("Before that, it met", problems)
 		return
 	}
-	fmt.Printf("\nBatch sync complete.\n")
+	if len(problems) == 0 {
+		fmt.Printf("\nBatch sync complete.\n")
+	}
+	printProblems("Batch sync finished with", problems)
+}
+
+// batchProblem is one thing a batch run could not do.
+type batchProblem struct{ name, status, reason string }
+
+func printProblems(intro string, problems []batchProblem) {
+	if len(problems) == 0 {
+		return
+	}
+	noun := "problems"
+	if len(problems) == 1 {
+		noun = "problem"
+	}
+	fmt.Printf("\n%s %d %s:\n", intro, len(problems), noun)
+	for _, p := range problems {
+		fmt.Printf("\n  ✗ %s: %s\n", p.name, p.status)
+		for _, line := range strings.Split(p.reason, "\n") {
+			if line = strings.TrimSpace(jobs.SanitizeTerminal(line)); line != "" {
+				fmt.Printf("    %s\n", line)
+			}
+		}
+	}
+}
+
+// lastLog is a repository's final log entry, which gives the reason for its
+// status, without the icon that only a patched font can show.
+func lastLog(logs []string) string {
+	if len(logs) == 0 {
+		return ""
+	}
+	last := logs[len(logs)-1]
+	if r, size := utf8.DecodeRuneInString(last); unicode.Is(unicode.Co, r) {
+		last = last[size:]
+	}
+	return strings.TrimSpace(last)
 }

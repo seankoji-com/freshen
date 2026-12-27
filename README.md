@@ -31,7 +31,8 @@ Press **v** on Runners to select the oldest queued self-hosted job. Press **Ente
 - **Interactive Controls**:
   - Re-sync / retry individual repositories.
   - Safely confirm deletion of archived repositories (`rm -rf`).
-- **Non-Interactive Batch Mode**: Run with `-y` or `--non-interactive` for silent CLI scripting.
+- **Your unfinished work is left alone**: Sync and the pull request action (`p`) refuse a repository with an unfinished merge, rebase, cherry-pick, revert or `git am`, or with files still in conflict. They say what to finish and change nothing.
+- **Non-Interactive Batch Mode**: Run with `-y` or `--non-interactive` for CLI scripting. The run ends with a list of the problems it met and the reason for each. The exit status is 0 even then, so read the list.
 
 ---
 
@@ -134,6 +135,15 @@ unknown, `!` needs attention. Set `NO_COLOR=1` to turn colour off; the selected
 row then uses reverse video. For a light terminal, set `FRESHEN_LIGHT=1` (or
 leave `COLORFGBG` with a light background); freshen uses a dark-on-light palette
 with the same contrast floor.
+
+When a sync meets a conflict, the repository's Logs tab (`Enter`) names the
+files and says what to do next:
+
+| What clashes with GitHub | What sync does |
+|---|---|
+| Your uncommitted changes | Updates the branch, marks the conflict in the files and keeps your original changes in `git stash` |
+| Your commits on the default branch | Leaves the merge open to finish, or to undo with `git merge --abort`. If you also have uncommitted changes, it undoes the merge itself |
+| Your commits on a feature branch with uncommitted changes | Undoes the rebase and puts everything back |
 
 Actions retains all job results. Bars count completed jobs or steps, including
 skipped/cancelled steps; they do not estimate remaining time. Runs show how long

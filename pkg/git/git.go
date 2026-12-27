@@ -1790,15 +1790,19 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 	}
 	item.DefaultBranch = defaultBranch
 
-	// An unfinished merge belongs to the user: pulling or rebasing would fail
-	// on it, and cleaning up after that failure would abort their merge.
-	merging, readErr := readMergeInProgress(ctx, item.Path)
+	// Unfinished work belongs to the user: a pull or rebase would fail on it,
+	// cleaning up after that failure would abort it, and stashing would clear
+	// the record of which files are still in conflict.
+	unfinished, readErr := readUnfinishedWork(ctx, item.Path)
 	if readErr != nil {
-		s.finish(StatusError, "Read Err", "󰅙 Could not check '%s' for an unfinished merge (%s); nothing was changed.", item.Path, readFailure(readErr))
+		s.finish(StatusError, "Read Err", "󰅙 Could not check '%s' for unfinished work (%s); nothing was changed.", item.Path, readFailure(readErr))
 		return
 	}
-	if merging {
-		s.finish(StatusError, "Merge Pending", "󰅙 '%s' has an unfinished merge (MERGE_HEAD exists). Commit or abort it, then sync again; nothing was changed.", item.Path)
+	if unfinished != nil {
+		if dirty, err := readDirty(ctx, item.Path); err == nil {
+			item.HasUnstagedChanges = dirty
+		}
+		s.finish(StatusError, unfinished.status, "󰅙 '%s' %s. %s, then sync again; nothing was changed.", item.Name, unfinished.problem, unfinished.next)
 		return
 	}
 
@@ -1836,7 +1840,7 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 					s.finish(StatusUpdated, "Updated", "󰄬 Successfully pulled '%s'.", defaultBranch)
 				}
 			} else {
-				s.finish(StatusError, "Pull Error", "󰅙 git pull error: %s", pullOut.String())
+				s.pullFailed(defaultBranch, pullOut.String())
 			}
 			return
 		}
@@ -1904,8 +1908,11 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 		// A conflicted merge would block the restore; back it out first. The
 		// sync refused to start with a merge already in progress, so any merge
 		// found here was started by this pull.
+		var undone []string // the files of a conflicted merge that was backed out
 		if pullErr != nil && mergeInProgress(cleanupCtx, item.Path) {
+			undone, _ = conflictedFiles(cleanupCtx, item.Path)
 			if abortOut, abortErr := combinedCmd(proc.Command(cleanupCtx, "git", "-C", item.Path, "merge", "--abort")); abortErr != nil {
+				undone = nil
 				s.log("󰀪 git merge --abort failed — repository may be left mid-merge: %v %s", abortErr, strings.TrimSpace(string(abortOut)))
 			}
 		}
@@ -1913,10 +1920,18 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 		// apply keeps the entry on conflict, and restoreStash drops it only
 		// after a clean apply, so nothing is lost either way.
 		if err := restoreStash(cleanupCtx, item.Path, stashed); err != nil {
+			if files, readErr := conflictedFiles(cleanupCtx, item.Path); pullErr == nil && readErr == nil && len(files) > 0 {
+				s.finish(StatusError, "Conflict", "󰅙 Pulled '%s', but your uncommitted changes clash with it in %s. Edit the marked lines and run git add on each file, then sync again. Your original changes are kept in stash %s.", defaultBranch, fileList(files), stashed)
+				return
+			}
 			s.finish(StatusError, "Conflict", "󰅙 Could not re-apply local changes: %v — they are kept in stash %s.", err, stashed)
 			return
 		}
 		item.Stashed = false
+		if len(undone) > 0 {
+			s.finish(StatusError, "Pull Error", "󰅙 Your commits on '%s' clash with GitHub's in %s, so freshen undid the merge: your commits and uncommitted changes are back, and no merge is in progress. To resolve it yourself, commit your changes, then run git pull --no-rebase origin %s.", defaultBranch, fileList(undone), defaultBranch)
+			return
+		}
 		if pullErr != nil {
 			s.finish(StatusError, "Pull Error", "󰅙 git pull error (local changes restored): %s — %s", pullErr.Error(), strings.TrimSpace(dirtyPullOut.String()))
 			return
@@ -1947,7 +1962,7 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 		if err := runCmd(pullCmd); err == nil {
 			s.finish(StatusSwitchedDefault, "Switched", "󰄬 Switched from '%s' to '%s' and pulled.", origBranch, defaultBranch)
 		} else {
-			s.finish(StatusError, "Pull Error", "󰅙 git pull error: %s", pullOut.String())
+			s.pullFailed(defaultBranch, pullOut.String())
 		}
 		return
 	}
@@ -1981,6 +1996,13 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 			verifyErr = listErr
 			if listErr == nil && len(after) > len(stashesBefore) {
 				item.Stashed = true
+				conflictCtx, conflictCancel := context.WithTimeout(context.Background(), CleanupTimeout)
+				files, filesErr := conflictedFiles(conflictCtx, item.Path)
+				conflictCancel()
+				if filesErr == nil && len(files) > 0 {
+					s.finish(StatusRebaseConflict, "Conflict", "󰅙 Rebased '%s' onto '%s', but your uncommitted changes clash with it in %s. Edit the marked lines and run git add on each file, then sync again. Your original changes are kept in stash %s.", origBranch, rebaseTarget, fileList(files), after[0].sha)
+					return
+				}
 				s.finish(StatusRebaseConflict, "Conflict", "󰅙 Rebased '%s' onto '%s', but re-applying local changes conflicted — resolve the conflicts; the changes are also kept in stash %s. %s", origBranch, rebaseTarget, after[0].sha, strings.TrimSpace(rebaseOut.String()))
 				return
 			}
@@ -1991,14 +2013,7 @@ func SyncRepository(ctx context.Context, item *RepoItem, emit SyncProgress, safe
 		}
 		s.finish(StatusRebased, "Rebased", "󰄬 Rebased '%s' onto '%s'.", origBranch, rebaseTarget)
 	} else {
-		// Use a fresh context for the abort so a mid-rebase state isn't left behind
-		// even if the sync itself was cancelled.
-		abortCtx, abortCancel := context.WithTimeout(context.Background(), CleanupTimeout)
-		if abortErr := runCmd(proc.Command(abortCtx, "git", "-C", item.Path, "rebase", "--abort")); abortErr != nil {
-			s.log("󰀪 git rebase --abort failed — repository may be left mid-rebase: %v", abortErr)
-		}
-		abortCancel()
-		s.finish(StatusRebaseConflict, "Conflict", "󰅙 Rebase conflict: %s", rebaseOut.String())
+		s.rebaseFailed(origBranch, rebaseTarget, rebaseOut.String())
 	}
 }
 
@@ -2087,27 +2102,6 @@ func mergeInProgress(ctx context.Context, path string) bool {
 	return runCmd(proc.Command(ctx, "git", "-C", path, "rev-parse", "-q", "--verify", "MERGE_HEAD")) == nil
 }
 
-// readMergeInProgress is mergeInProgress for a sync's preflight: it has its
-// own branchReadTimeout deadline and returns an error when git fails for any
-// reason other than MERGE_HEAD being absent.
-func readMergeInProgress(ctx context.Context, path string) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, branchReadTimeout)
-	defer cancel()
-	_, err := runner.Run(ctx, "git", "-C", path, "rev-parse", "-q", "--verify", "MERGE_HEAD")
-	if err == nil {
-		return true, nil
-	}
-	// rev-parse -q --verify exits 1, silently, for a ref that does not exist.
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-		return false, nil
-	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, ctxErr
-	}
-	return false, err
-}
-
 // readDirty reports whether the working tree has staged, unstaged or
 // untracked changes, under its own branchReadTimeout deadline. A failed read
 // is an error, never "clean".
@@ -2185,6 +2179,16 @@ func CommitPushPRAndSwitchDefault(ctx context.Context, item *RepoItem) error {
 	}
 	if knownDefault != defaultBranch {
 		return fmt.Errorf("default branch changed from %q to %q; sync the repository and confirm publishing again", knownDefault, defaultBranch)
+	}
+	// Committing everything would commit conflict markers as if resolved.
+	unfinished, err := readUnfinishedWork(ctx, item.Path)
+	if err != nil {
+		return fmt.Errorf("could not check for unfinished work (%s); nothing was committed or pushed", readFailure(err))
+	}
+	if unfinished != nil {
+		// The TUI's one-line message can cut the advice off; the log keeps it.
+		item.Logs = append(item.Logs, fmt.Sprintf("󰅙 '%s' %s; nothing was committed or pushed. %s, then try again.", item.Name, unfinished.problem, unfinished.next))
+		return fmt.Errorf("%s %s; nothing was committed or pushed. %s, then try again", item.Name, unfinished.problem, unfinished.next)
 	}
 	if branchErr := ensureLocalDefaultBranch(ctx, item.Path, defaultBranch); branchErr != nil {
 		return branchErr

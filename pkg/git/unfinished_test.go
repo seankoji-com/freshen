@@ -1,0 +1,352 @@
+package git
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// newUpstreamFixture is a syncFixture whose origin is an ordinary checkout, so
+// upstream changes are committed there directly and nothing is pushed.
+func newUpstreamFixture(t *testing.T) *syncFixture {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.autocrlf")
+	t.Setenv("GIT_CONFIG_VALUE_0", "false")
+	root := t.TempDir()
+	upstream := filepath.Join(root, "upstream")
+	f := &syncFixture{t: t, origin: upstream, peer: upstream, work: filepath.Join(root, "work")}
+	runGit(t, root, "init", "-b", "main", upstream)
+	configureClone(t, upstream)
+	f.commit(upstream, "tracked.txt", "base\n", "initial")
+	runGit(t, root, "clone", upstream, f.work)
+	configureClone(t, f.work)
+	return f
+}
+
+// clash makes the work clone's branch and origin/main change tracked.txt
+// differently, and fetches so the clash is known locally.
+func (f *syncFixture) clash() {
+	f.t.Helper()
+	f.commit(f.work, "tracked.txt", "local commit\n", "local change")
+	f.commit(f.peer, "tracked.txt", "upstream commit\n", "upstream change")
+	runGit(f.t, f.work, "fetch", "origin")
+}
+
+func (f *syncFixture) write(name, content string) {
+	f.t.Helper()
+	if err := os.WriteFile(filepath.Join(f.work, name), []byte(content), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func stopsOnConflict(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_EDITOR=true")
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("git %v succeeded, want a conflict:\n%s", args, out)
+	}
+}
+
+func lastLog(item *RepoItem) string {
+	if len(item.Logs) == 0 {
+		return ""
+	}
+	return item.Logs[len(item.Logs)-1]
+}
+
+func wantLog(t *testing.T, item *RepoItem, parts ...string) {
+	t.Helper()
+	for _, part := range parts {
+		if last := lastLog(item); !strings.Contains(last, part) {
+			t.Errorf("final log lacks %q: %q", part, last)
+		}
+	}
+}
+
+// Before this guard, a sync ran its own rebase in a repository the user was
+// already rebasing, failed, and aborted the user's rebase, taking the
+// resolution they had typed with it.
+func TestSyncAndPublishLeaveUnfinishedWorkAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		start        func(f *syncFixture)
+	}{
+		{"merge", "Merge Pending", func(f *syncFixture) {
+			stopsOnConflict(f.t, f.work, "merge", "origin/main")
+		}},
+		{"rebase", "Rebase Pending", func(f *syncFixture) {
+			stopsOnConflict(f.t, f.work, "rebase", "origin/main")
+		}},
+		{"rebase with the apply backend", "Rebase Pending", func(f *syncFixture) {
+			stopsOnConflict(f.t, f.work, "rebase", "--apply", "origin/main")
+		}},
+		{"git am", "Patch series Pending", func(f *syncFixture) {
+			patch := runGit(f.t, f.peer, "format-patch", "-1", "--stdout")
+			path := filepath.Join(f.t.TempDir(), "change.patch")
+			if err := os.WriteFile(path, []byte(patch+"\n"), 0o600); err != nil {
+				f.t.Fatal(err)
+			}
+			stopsOnConflict(f.t, f.work, "am", path)
+		}},
+		{"cherry-pick", "Cherry-pick Pending", func(f *syncFixture) {
+			stopsOnConflict(f.t, f.work, "cherry-pick", "origin/main")
+		}},
+		{"revert", "Revert Pending", func(f *syncFixture) {
+			f.commit(f.work, "tracked.txt", "newer\n", "newer change")
+			stopsOnConflict(f.t, f.work, "revert", "HEAD~1")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withFakeGHDefaultBranch(t, func(string) (string, error) { return "main", nil })
+			f := newUpstreamFixture(t)
+			runGit(t, f.work, "checkout", "-b", "feature")
+			f.clash()
+			tc.start(f)
+			f.write("tracked.txt", "my careful resolution\n")
+			head := runGit(t, f.work, "rev-parse", "HEAD")
+			before := runGit(t, f.work, "status")
+
+			for _, safeOnly := range []bool{false, true} {
+				item := f.sync(safeOnly)
+				if item.Status != StatusError || item.StatusMsg != tc.status {
+					t.Fatalf("status = %s/%s, want ERROR/%s; logs:\n%s", item.Status, item.StatusMsg, tc.status, strings.Join(item.Logs, "\n"))
+				}
+				wantLog(t, item, "has an unfinished ", "git add", "--abort, which drops", "nothing was changed")
+				if tc.name != "git am" {
+					wantLog(t, item, "with conflicts in tracked.txt")
+				}
+				if !item.HasUnstagedChanges {
+					t.Error("the unfinished work is not shown as local changes")
+				}
+			}
+
+			err := CommitPushPRAndSwitchDefault(context.Background(), &RepoItem{Name: "work", Path: f.work, DefaultBranch: "main"})
+			if err == nil || !strings.Contains(err.Error(), "nothing was committed or pushed") {
+				t.Errorf("publish error = %v, want a refusal", err)
+			}
+
+			if got := f.readWork("tracked.txt"); got != "my careful resolution\n" {
+				t.Errorf("the user's resolution was changed to %q", got)
+			}
+			if got := runGit(t, f.work, "rev-parse", "HEAD"); got != head {
+				t.Errorf("HEAD moved to %s, want %s", got, head)
+			}
+			if after := runGit(t, f.work, "status"); after != before {
+				t.Errorf("status changed\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+			if n := f.stashCount(); n != 0 {
+				t.Errorf("sync stashed %d entries", n)
+			}
+		})
+	}
+}
+
+// A linked worktree keeps its rebase outside the directory's own .git.
+func TestSyncSeesUnfinishedRebaseInLinkedWorktree(t *testing.T) {
+	f := newUpstreamFixture(t)
+	f.clash()
+	linked := filepath.Join(t.TempDir(), "linked")
+	runGit(t, f.work, "worktree", "add", "-b", "feature", linked)
+	stopsOnConflict(t, linked, "rebase", "origin/main")
+
+	item := &RepoItem{Name: "linked", Path: linked}
+	SyncRepository(context.Background(), item, nil, false)
+
+	if item.StatusMsg != "Rebase Pending" {
+		t.Fatalf("status = %s/%s, want Rebase Pending; logs:\n%s", item.Status, item.StatusMsg, strings.Join(item.Logs, "\n"))
+	}
+}
+
+// The second sync used to stage the conflict markers, pull, and report
+// success, so the conflict disappeared from freshen and from git status.
+func TestSyncKeepsReportingAConflictUntilItIsResolved(t *testing.T) {
+	f := newUpstreamFixture(t)
+	f.commit(f.peer, "tracked.txt", "upstream\n", "upstream edit")
+	f.write("tracked.txt", "my edit\n")
+
+	first := f.sync(false)
+	if first.Status != StatusError || first.StatusMsg != "Conflict" {
+		t.Fatalf("first sync = %s/%s, want ERROR/Conflict; logs:\n%s", first.Status, first.StatusMsg, strings.Join(first.Logs, "\n"))
+	}
+	stash := runGit(t, f.work, "rev-parse", "stash@{0}")
+	wantLog(t, first, "tracked.txt", "git add", stash)
+	marked := f.readWork("tracked.txt")
+
+	second := f.sync(false)
+	if second.Status != StatusError || second.StatusMsg != "Conflict" {
+		t.Fatalf("second sync = %s/%s, want ERROR/Conflict; logs:\n%s", second.Status, second.StatusMsg, strings.Join(second.Logs, "\n"))
+	}
+	wantLog(t, second, "tracked.txt", "git add", shortSHA(stash), "nothing was changed")
+	if got := f.readWork("tracked.txt"); got != marked {
+		t.Errorf("tracked.txt changed from %q to %q", marked, got)
+	}
+	if got := runGit(t, f.work, "diff", "--name-only", "--diff-filter=U"); got != "tracked.txt" {
+		t.Errorf("git no longer records the conflict: %q", got)
+	}
+
+	// Following the advice clears it, and the user's old stash stays.
+	f.write("tracked.txt", "upstream and my edit\n")
+	runGit(t, f.work, "add", "tracked.txt")
+	third := f.sync(false)
+	if third.Status != StatusStashedApplied {
+		t.Fatalf("after resolving = %s/%s, want STASHED_APPLIED; logs:\n%s", third.Status, third.StatusMsg, strings.Join(third.Logs, "\n"))
+	}
+	if got := f.readWork("tracked.txt"); got != "upstream and my edit\n" {
+		t.Errorf("resolved file = %q", got)
+	}
+	if n := f.stashCount(); n != 1 {
+		t.Errorf("stash entries = %d, want the first sync's kept copy", n)
+	}
+}
+
+func TestPublishRefusesConflictMarkers(t *testing.T) {
+	withFakeGHDefaultBranch(t, func(string) (string, error) { return "main", nil })
+	f := newUpstreamFixture(t)
+	runGit(t, f.work, "checkout", "-b", "feature")
+	f.commit(f.peer, "tracked.txt", "upstream\n", "upstream edit")
+	f.write("tracked.txt", "my edit\n")
+	if item := f.sync(false); item.Status != StatusRebaseConflict {
+		t.Fatalf("sync = %s/%s, want a conflict", item.Status, item.StatusMsg)
+	}
+	head := runGit(t, f.work, "rev-parse", "HEAD")
+	item := &RepoItem{Name: "work", Path: f.work, DefaultBranch: "main"}
+
+	err := CommitPushPRAndSwitchDefault(context.Background(), item)
+
+	if err == nil || !strings.Contains(err.Error(), "still has conflicts in tracked.txt") {
+		t.Fatalf("publish error = %v, want the conflict named", err)
+	}
+	wantLog(t, item, "tracked.txt", "git add", "nothing was committed or pushed")
+	if got := runGit(t, f.work, "rev-parse", "HEAD"); got != head {
+		t.Error("the conflict markers were committed")
+	}
+}
+
+// Git's advice to run rebase --continue is wrong once freshen has undone the
+// rebase, so the log must say what is true instead.
+func TestSyncUndoesItsOwnConflictedRebaseAndSaysSo(t *testing.T) {
+	f := newUpstreamFixture(t)
+	runGit(t, f.work, "checkout", "-b", "feature")
+	f.clash()
+	f.write("wip.txt", "uncommitted\n")
+	runGit(t, f.work, "add", "wip.txt")
+	head := runGit(t, f.work, "rev-parse", "HEAD")
+
+	item := f.sync(false)
+
+	if item.Status != StatusRebaseConflict {
+		t.Fatalf("status = %s/%s, want REBASE_CONFLICT; logs:\n%s", item.Status, item.StatusMsg, strings.Join(item.Logs, "\n"))
+	}
+	wantLog(t, item, "tracked.txt", "no rebase is in progress", "git rebase --autostash origin/main")
+	if strings.Contains(strings.Join(item.Logs, "\n"), "rebase --continue") {
+		t.Errorf("log advises continuing a rebase that was undone: %q", item.Logs)
+	}
+	if work, err := readUnfinishedWork(context.Background(), f.work); err != nil || work != nil {
+		t.Errorf("left unfinished work: %+v, %v", work, err)
+	}
+	if got := runGit(t, f.work, "rev-parse", "HEAD"); got != head {
+		t.Errorf("HEAD = %s, want %s", got, head)
+	}
+	if got := f.readWork("wip.txt"); got != "uncommitted\n" {
+		t.Errorf("wip.txt = %q", got)
+	}
+}
+
+// A rebase that never started is not a conflict.
+func TestSyncReportsARebaseThatCouldNotStart(t *testing.T) {
+	f := newUpstreamFixture(t)
+	runGit(t, f.work, "checkout", "-b", "feature")
+	f.write("tracked.txt", "my edit\n")
+	runGit(t, f.work, "update-ref", "-d", "refs/remotes/origin/main")
+	runGit(t, f.work, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
+
+	item := f.sync(false)
+
+	if item.Status != StatusError || item.StatusMsg != "Rebase Error" {
+		t.Fatalf("status = %s/%s, want ERROR/Rebase Error; logs:\n%s", item.Status, item.StatusMsg, strings.Join(item.Logs, "\n"))
+	}
+	if got := f.readWork("tracked.txt"); got != "my edit\n" {
+		t.Errorf("tracked.txt = %q", got)
+	}
+}
+
+// Commits on a clean default branch that clash with GitHub's leave the merge
+// open. The log names the file and both ways out.
+func TestSyncExplainsAMergeItLeavesOpen(t *testing.T) {
+	f := newUpstreamFixture(t)
+	f.clash()
+
+	item := f.sync(false)
+
+	if item.Status != StatusError || item.StatusMsg != "Merge Pending" {
+		t.Fatalf("status = %s/%s, want ERROR/Merge Pending; logs:\n%s", item.Status, item.StatusMsg, strings.Join(item.Logs, "\n"))
+	}
+	wantLog(t, item, "tracked.txt", "git commit", "git merge --abort")
+	if !mergeInProgress(context.Background(), f.work) {
+		t.Error("the merge the log describes is not open")
+	}
+}
+
+// With uncommitted work as well, the merge is undone, and the log must not
+// repeat git's advice to finish it.
+func TestSyncSaysWhenItUndidAMerge(t *testing.T) {
+	f := newUpstreamFixture(t)
+	f.clash()
+	f.write("wip.txt", "uncommitted\n")
+
+	item := f.sync(false)
+
+	if item.Status != StatusError || item.StatusMsg != "Pull Error" {
+		t.Fatalf("status = %s/%s, want ERROR/Pull Error; logs:\n%s", item.Status, item.StatusMsg, strings.Join(item.Logs, "\n"))
+	}
+	wantLog(t, item, "tracked.txt", "no merge is in progress", "git pull --no-rebase origin main")
+	if mergeInProgress(context.Background(), f.work) {
+		t.Error("a merge is in progress")
+	}
+	if got := f.readWork("wip.txt"); got != "uncommitted\n" {
+		t.Errorf("wip.txt = %q", got)
+	}
+}
+
+// If freshen cannot tell whether work is unfinished, it changes nothing.
+func TestSyncStopsWhenItCannotCheckForUnfinishedWork(t *testing.T) {
+	for _, arg := range []string{"MERGE_HEAD", "--absolute-git-dir", "CHERRY_PICK_HEAD", "REVERT_HEAD", "--diff-filter=U"} {
+		t.Run(arg, func(t *testing.T) {
+			f := newUpstreamFixture(t)
+			f.commit(f.peer, "upstream.txt", "new\n", "upstream change")
+			f.write("tracked.txt", "my edit\n")
+			head := runGit(t, f.work, "rev-parse", "HEAD")
+			runnerBlocksOn(t, true, hasArgs(arg))
+
+			item := f.sync(false)
+
+			if item.Status != StatusError || item.StatusMsg != "Read Err" {
+				t.Fatalf("status = %s/%s, want ERROR/Read Err; logs: %v", item.Status, item.StatusMsg, item.Logs)
+			}
+			wantLog(t, item, "simulated read failure", "nothing was changed")
+			if got := runGit(t, f.work, "rev-parse", "HEAD"); got != head || f.stashCount() != 0 {
+				t.Errorf("sync acted anyway: HEAD %s, %d stashes", got, f.stashCount())
+			}
+		})
+	}
+}
+
+func TestFileList(t *testing.T) {
+	for want, files := range map[string][]string{
+		"a":                  {"a"},
+		"a, b, c":            {"a", "b", "c"},
+		"a, b, c and 2 more": {"a", "b", "c", "d", "e"},
+	} {
+		if got := fileList(files); got != want {
+			t.Errorf("fileList(%v) = %q, want %q", files, got, want)
+		}
+	}
+}
