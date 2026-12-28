@@ -129,7 +129,7 @@ func TestPreflightReadsBoundThemselves(t *testing.T) {
 		"checkout":       func() error { _, err := readIsGitRepo(context.Background(), dir); return err },
 		"current branch": func() error { _, err := readCurrentBranch(context.Background(), dir); return err },
 		"default branch": func() error { _, err := readDefaultBranch(context.Background(), dir, true); return err },
-		"merge":          func() error { _, err := readMergeInProgress(context.Background(), dir); return err },
+		"merge":          func() error { _, err := readUnfinishedWork(context.Background(), dir); return err },
 		"dirty":          func() error { _, err := readDirty(context.Background(), dir); return err },
 	} {
 		t.Run(name, func(t *testing.T) {

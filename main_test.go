@@ -264,6 +264,52 @@ func TestRunNonInteractiveReportsFailuresAndStopsWhenInterrupted(t *testing.T) {
 	})
 }
 
+// Everything that needs the user is repeated at the end with its reason, and
+// only a run without problems says it is complete.
+func TestRunNonInteractiveEndsWithWhatNeedsTheUser(t *testing.T) {
+	dir := t.TempDir()
+	mkdirs(t, dir, "clashing", "fine", "rebasing")
+	stubBatch(t, []git.GHRepoInfo{{Name: "missing"}}, func(context.Context, string) error {
+		return errors.New("exit status 1")
+	})
+	syncRepository = func(_ context.Context, item *git.RepoItem, _ git.SyncProgress, _ bool) {
+		switch item.Name {
+		case "clashing":
+			item.Status, item.StatusMsg = git.StatusError, "Conflict"
+			item.Logs = []string{"earlier line", "\U000f0159 your changes clash in \x1b[31ma.txt\nsecond line"}
+		case "rebasing":
+			item.Status, item.StatusMsg = git.StatusRebaseConflict, "Conflict"
+		default:
+			item.Status, item.StatusMsg = git.StatusUpToDate, "OK"
+		}
+	}
+
+	out := captureStdout(t, func() { runNonInteractive(t.Context(), dir, "org", false) })
+
+	_, summary, found := strings.Cut(out, "Batch sync finished with 3 problems:\n")
+	if !found || strings.Contains(out, "Batch sync complete") {
+		t.Fatalf("summary missing or run called complete:\n%s", out)
+	}
+	want := `
+  ✗ missing: Not cloned
+    exit status 1
+
+  ✗ clashing: Conflict
+    your changes clash in [31ma.txt
+    second line
+
+  ✗ rebasing: Conflict
+`
+	if summary != want {
+		t.Errorf("summary = %q\nwant %q", summary, want)
+	}
+
+	stubBatch(t, nil, nil)
+	if out := captureStdout(t, func() { runNonInteractive(t.Context(), dir, "org", false) }); !strings.Contains(out, "Batch sync complete.") || strings.Contains(out, "problem") {
+		t.Errorf("clean run not reported as complete:\n%s", out)
+	}
+}
+
 // The first interactive run asks for a workspace, and that same session works
 // in the workspace chosen, not in the default it offered.
 func TestResolveWorkspaceUsesFirstRunChoice(t *testing.T) {
