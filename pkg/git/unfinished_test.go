@@ -2,9 +2,11 @@ package git
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -556,6 +558,24 @@ func TestUnfinishedCheckGivesEachReadItsOwnDeadline(t *testing.T) {
 	}
 	if runs <= 4 {
 		t.Fatalf("only %d git commands ran, too few to outlast one deadline", runs)
+	}
+}
+
+// Windows gives a process killed at its deadline exit status 1, which is also
+// how git says a ref does not exist. The two must not be confused.
+func TestRunnerNeverPassesAKilledCommandOffAsAnAnswer(t *testing.T) {
+	hang := []string{"sleep", "30"}
+	if runtime.GOOS == "windows" {
+		hang = []string{"ping", "-n", "30", "127.0.0.1"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	_, err := (&execRunner{}).Run(ctx, hang[0], hang[1:]...)
+
+	var exitErr *exec.ExitError
+	if !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &exitErr) {
+		t.Fatalf("killed command returned %v, want only the deadline", err)
 	}
 }
 

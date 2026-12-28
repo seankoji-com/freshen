@@ -42,6 +42,11 @@ func (e *execRunner) Run(ctx context.Context, name string, args ...string) ([]by
 	cmd.Stdout = &out
 	cmd.Stderr = &errOut
 	if err := runCmd(cmd); err != nil {
+		// Windows gives a killed process exit status 1, which is also an answer
+		// from git ("no such ref"), so report why it was killed, not its status.
+		if ctxErr := ctx.Err(); ctxErr != nil && !stillRunning(err) {
+			err = fmt.Errorf("%w (%v)", ctxErr, err)
+		}
 		if stderr := strings.TrimSpace(errOut.String()); stderr != "" {
 			return out.Bytes(), fmt.Errorf("%w: %s", err, stderr)
 		}
