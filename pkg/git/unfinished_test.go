@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // newUpstreamFixture is a syncFixture whose origin is an ordinary checkout, so
@@ -531,6 +532,30 @@ func TestSyncStopsWhenItCannotCheckForUnfinishedWork(t *testing.T) {
 				t.Errorf("sync acted anyway: HEAD %s, %d stashes", got, f.stashCount())
 			}
 		})
+	}
+}
+
+// The check runs many short git commands. Where starting one is slow, as on
+// Windows, together they can outlast a deadline that each keeps on its own.
+func TestUnfinishedCheckGivesEachReadItsOwnDeadline(t *testing.T) {
+	f := newUpstreamFixture(t)
+	shortBranchReads(t)
+	original := runner
+	t.Cleanup(func() { runner = original })
+	runs := 0
+	runner = &contextFakeRunner{fn: func(ctx context.Context, name string, args []string) ([]byte, error) {
+		runs++
+		time.Sleep(branchReadTimeout / 4)
+		return original.Run(context.WithoutCancel(ctx), name, args...)
+	}}
+
+	work, err := readUnfinishedWork(context.Background(), f.work)
+
+	if err != nil || work != nil {
+		t.Fatalf("clean checkout: %+v, %v", work, err)
+	}
+	if runs <= 4 {
+		t.Fatalf("only %d git commands ran, too few to outlast one deadline", runs)
 	}
 }
 

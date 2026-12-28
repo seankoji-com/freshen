@@ -27,12 +27,10 @@ type unfinishedWork struct {
 }
 
 // readUnfinishedWork returns the unfinished work in a checkout, or nil when
-// there is none, under one branchReadTimeout deadline. A failed read is an
-// error, never "none".
+// there is none. Each read has its own branchReadTimeout deadline: they are
+// many, and starting git is slow on some machines. A failed read is an error,
+// never "none".
 func readUnfinishedWork(ctx context.Context, path string) (*unfinishedWork, error) {
-	ctx, cancel := context.WithTimeout(ctx, branchReadTimeout)
-	defer cancel()
-
 	files, err := conflictedFiles(ctx, path)
 	if err != nil {
 		return nil, err
@@ -142,8 +140,10 @@ func readRefExists(ctx context.Context, path, ref string) (bool, error) {
 }
 
 // gitDir is the checkout's own Git directory, which for a linked worktree is
-// not .git.
+// not .git. The read has its own branchReadTimeout deadline.
 func gitDir(ctx context.Context, path string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, branchReadTimeout)
+	defer cancel()
 	out, err := runner.Run(ctx, "git", "-C", path, "rev-parse", "--absolute-git-dir")
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -164,7 +164,7 @@ func gitDirHas(ctx context.Context, path, name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, err = statBounded(ctx, filepath.Join(dir, filepath.FromSlash(name)))
+	_, err = statWithin(ctx, filepath.Join(dir, filepath.FromSlash(name)))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -200,8 +200,11 @@ func conflictedFiles(ctx context.Context, path string) ([]string, error) {
 	return gitFiles(ctx, path, "diff", "--name-only", "--diff-filter=U", "-z")
 }
 
-// gitFiles runs a git command that prints NUL-separated file names.
+// gitFiles runs a git command that prints NUL-separated file names, under its
+// own branchReadTimeout deadline.
 func gitFiles(ctx context.Context, path string, args ...string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, branchReadTimeout)
+	defer cancel()
 	out, err := runner.Run(ctx, "git", append([]string{"-C", path}, args...)...)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -221,8 +224,10 @@ func gitFiles(ctx context.Context, path string, args ...string) ([]string, error
 // keptStash returns the newest stash entry with one of files that an earlier
 // sync left behind: its own auto-stash, or the one git keeps when rebase
 // --autostash cannot re-apply it. It only adds a hint, so a failed read
-// counts as none.
+// counts as none, and all its reads share one branchReadTimeout deadline.
 func keptStash(ctx context.Context, path string, files []string) string {
+	ctx, cancel := context.WithTimeout(ctx, branchReadTimeout)
+	defer cancel()
 	entries, err := stashEntries(ctx, path)
 	if err != nil {
 		return ""
